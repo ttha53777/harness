@@ -1,0 +1,14 @@
+{
+  "name": "@harness/provider-acp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@harness/protocol": "workspace:*",
+    "@harness/agent-host": "workspace:*",
+    "@agentclientprotocol/sdk": "2.15.0"
+  }
+}

@@ -203,7 +203,7 @@ export function Dialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]" />
         <DialogPrimitive.Content
           style={{ width }}
-          className="rise fixed left-1/2 top-[18%] z-50 max-w-[calc(100vw-48px)] -translate-x-1/2 rounded-pop border border-line bg-raised p-5 shadow-pop outline-none"
+          className="rise fixed left-1/2 top-[max(48px,min(18%,calc(50vh-280px)))] z-50 max-h-[calc(100vh-96px)] max-w-[calc(100vw-48px)] -translate-x-1/2 overflow-y-auto rounded-pop border border-line bg-raised p-5 shadow-pop outline-none"
         >
           <DialogPrimitive.Title className="text-[15px] font-semibold">{title}</DialogPrimitive.Title>
           {description ? (

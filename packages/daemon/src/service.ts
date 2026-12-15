@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -11,6 +12,8 @@ import type {
   ChangesView,
   DaemonEvent,
   DisplayStatus,
+  GitHubStatus,
+  InstructionsView,
   LoginStart,
   Method,
   Params,
@@ -20,7 +23,23 @@ import type {
   SessionView,
 } from "./api.ts";
 import { findOpenTargets, openIn } from "./apps.ts";
-import { changedFiles, deleteRefs, diffBase, headCommit, diffPatch, gitVersion, landSquash, LandError, removeWorktree, snapshotTree } from "./git.ts";
+import {
+  changedFiles,
+  commitWorktree,
+  deleteRefs,
+  diffBase,
+  diffPatch,
+  gitVersion,
+  headCommit,
+  landSquash,
+  LandError,
+  pushBranch,
+  pushRemote,
+  removeWorktree,
+  snapshotTree,
+} from "./git.ts";
+import { GhCli, type GitHubCli } from "./github.ts";
+import { readInstructions, saveInstructions, type InstructionReader } from "./instructions.ts";
 import { OverlapTracker } from "./overlaps.ts";
 import { SessionManager } from "./sessions.ts";
 import { Store, type SessionRow } from "./store.ts";
@@ -28,6 +47,8 @@ import { Terminals } from "./terminals.ts";
 
 const MIN_GIT = [2, 38] as const;
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+/** How much of another session's diff an agent is given as context. */
+const MAX_CONTEXT_PATCH = 60_000;
 
 const id = z.string().min(1).max(200);
 const mode = z.enum(["ask", "auto-edit", "full-auto"]);
@@ -54,15 +75,34 @@ const SCHEMAS: { [M in Method]: z.ZodType<Params<M>> } = {
   "terminal.open": z.object({ sessionId: id, cols: z.number().int().min(10).max(500), rows: z.number().int().min(4).max(300) }),
   "projects.add": z.object({ path: z.string().min(1).max(4096) }),
   "projects.remove": z.object({ projectId: id }),
+  "sessions.createGroup": z.object({
+    projectId: id,
+    attempts: z.array(z.object({ provider: id, model: z.string().max(200).optional() })).min(2).max(4),
+    mode,
+    prompt: z.string().trim().min(1).max(200_000),
+    contextFrom: z.array(id).max(5).optional(),
+  }),
+  "github.status": z.object({ projectId: id }),
+  "sessions.openPr": z.object({
+    sessionId: id,
+    title: z.string().trim().min(1).max(250),
+    body: z.string().max(60_000),
+    draft: z.boolean(),
+  }),
+  "sessions.pushPr": z.object({ sessionId: id, message: z.string().trim().min(1).max(20_000) }),
+  "sessions.refreshPr": z.object({ sessionId: id }),
+  "instructions.read": z.object({ projectId: id }),
+  "instructions.save": z.object({ projectId: id, content: z.string().max(200_000), commit: z.boolean() }),
   "sessions.create": z.object({
     projectId: id,
     provider: id,
     model: z.string().max(200).optional(),
     mode,
     prompt: z.string().trim().min(1).max(200_000),
+    contextFrom: z.array(id).max(5).optional(),
   }),
   "sessions.detail": z.object({ sessionId: id }),
-  "sessions.send": z.object({ sessionId: id, text: z.string().trim().min(1).max(200_000) }),
+  "sessions.send": z.object({ sessionId: id, text: z.string().trim().min(1).max(200_000), contextFrom: z.array(id).max(5).optional() }),
   "sessions.steer": z.object({ sessionId: id, text: z.string().trim().min(1).max(200_000) }),
   "sessions.interrupt": z.object({ sessionId: id }),
   "sessions.respond": z.object({ sessionId: id, requestId: id, answer }),
@@ -100,6 +140,8 @@ export interface DaemonOptions {
   readonly providers: ReadonlyArray<AgentProvider>;
   /** How long overlap checks wait for edits to settle. */
   readonly overlapDebounceMs?: number;
+  /** Pull requests go through this; the user's own `gh` by default. */
+  readonly github?: GitHubCli;
 }
 
 /**
@@ -118,12 +160,16 @@ export class DaemonService {
   /** Shells opened in each session's worktree, closed when the session ends. */
   readonly #shells = new Map<string, Set<string>>();
   readonly #overlaps: OverlapTracker;
+  readonly #github: GitHubCli;
+  /** Each open session's worktree tree as last measured, to tell whether a pull request is behind it. */
+  readonly #trees = new Map<string, string>();
 
   private constructor(
     private readonly options: DaemonOptions,
     store: Store,
   ) {
     this.#store = store;
+    this.#github = options.github ?? new GhCli();
     this.#overlaps = new OverlapTracker({
       onChange: (ids) => {
         for (const sessionId of ids) if (this.#store.session(sessionId)) this.#publish(sessionId);
@@ -145,7 +191,7 @@ export class DaemonService {
     await mkdir(options.dataDir, { recursive: true });
     const service = new DaemonService(options, new Store(join(options.dataDir, "state.db")));
     void service.#refreshAgents();
-    void service.#refreshAllDiffs();
+    void service.#refreshAllDiffs().then(() => service.#refreshPullRequests());
     return service;
   }
 
@@ -214,12 +260,32 @@ export class DaemonService {
       }
       case "sessions.create":
         return this.#create(params as Params<"sessions.create">);
+      case "sessions.createGroup":
+        return this.#createGroup(params as Params<"sessions.createGroup">);
+      case "github.status":
+        return this.#githubStatus((params as Params<"github.status">).projectId);
+      case "sessions.openPr":
+        return this.#openPr(params as Params<"sessions.openPr">);
+      case "sessions.pushPr":
+        return this.#pushPr(params as Params<"sessions.pushPr">);
+      case "sessions.refreshPr":
+        return this.#refreshPr((params as Params<"sessions.refreshPr">).sessionId, true);
+      case "instructions.read":
+        return this.#instructions((params as Params<"instructions.read">).projectId);
+      case "instructions.save": {
+        const p = params as Params<"instructions.save">;
+        const project = this.#project(p.projectId);
+        await saveInstructions(project.path, this.#instructionReaders(), { content: p.content, commit: p.commit }).catch((error: Error) => {
+          throw new UserError(error.message);
+        });
+        return this.#instructions(p.projectId);
+      }
       case "sessions.detail":
         return this.#detail((params as Params<"sessions.detail">).sessionId);
       case "sessions.send": {
         const p = params as Params<"sessions.send">;
         this.#open(p.sessionId);
-        await this.#manager.sendTurn(p.sessionId, p.text);
+        await this.#manager.sendTurn(p.sessionId, p.text, await this.#contextNote(p.contextFrom, p.sessionId));
         return null;
       }
       case "sessions.steer": {
@@ -321,10 +387,26 @@ export class DaemonService {
       outcome: row.outcome,
       lastFailure: last?.status === "failed" ? last.failure : null,
       turnStartedAt: last?.status === "running" ? last.startedAt : null,
-      ...(row.outcome ? { overlaps: [], baseConflicts: [] } : this.#overlaps.state(row.id)),
+      ...(row.outcome ? { overlaps: [], baseConflicts: [] } : this.#overlapState(row)),
+      groupId: row.groupId,
+      pr: row.pr
+        ? {
+            number: row.pr.number,
+            url: row.pr.url,
+            state: row.pr.state,
+            unpushed: !row.outcome && this.#trees.has(row.id) && this.#trees.get(row.id) !== row.pr.pushedTree,
+          }
+        : null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
+  }
+
+  /** Overlaps with other sessions, except attempts at the same task: those are meant to overlap. */
+  #overlapState(row: SessionRow): Pick<SessionView, "overlaps" | "baseConflicts"> {
+    const state = this.#overlaps.state(row.id);
+    if (!row.groupId) return state;
+    return { ...state, overlaps: state.overlaps.filter((overlap) => this.#store.session(overlap.sessionId)?.groupId !== row.groupId) };
   }
 
   #detail(sessionId: string): SessionDetail {
@@ -379,7 +461,15 @@ export class DaemonService {
           }),
         );
         const capabilities = status.install.kind === "installed" ? await provider.capabilities().catch(() => null) : null;
-        return { id: provider.id, label: provider.label, status, capabilities };
+        return {
+          id: provider.id,
+          label: provider.label,
+          status,
+          capabilities,
+          optional: provider.optional ?? false,
+          installUrl: provider.installUrl ?? null,
+          instructionsFile: provider.instructionsFile ?? null,
+        };
       }),
     ).then((agents) => {
       this.#agents = agents;
@@ -430,29 +520,122 @@ export class DaemonService {
   }
 
   async #create(params: Params<"sessions.create">): Promise<SessionView> {
-    this.#provider(params.provider);
+    const context = await this.#contextNote(params.contextFrom);
+    const row = await this.#startSession({
+      projectId: params.projectId,
+      provider: params.provider,
+      mode: params.mode,
+      prompt: params.prompt,
+      ...(params.model ? { model: params.model } : {}),
+    });
+    this.#firstTurn(row.id, params.prompt, context);
+    return this.#sessionView(this.#session(row.id));
+  }
+
+  /**
+   * One task, several agents: each attempt gets its own worktree and branch from
+   * the same base commit, and the same prompt, so their results compare fairly.
+   */
+  async #createGroup(params: Params<"sessions.createGroup">): Promise<SessionView[]> {
+    for (const attempt of params.attempts) this.#provider(attempt.provider);
+    const context = await this.#contextNote(params.contextFrom);
+    const groupId = randomUUID();
+    const rows: SessionRow[] = [];
+    try {
+      for (const [index, attempt] of params.attempts.entries()) {
+        const label = this.#provider(attempt.provider).label;
+        const twin = params.attempts.findIndex((other, at) => at !== index && other.provider === attempt.provider) >= 0;
+        rows.push(
+          await this.#startSession({
+            projectId: params.projectId,
+            provider: attempt.provider,
+            mode: params.mode,
+            prompt: params.prompt,
+            groupId,
+            branchSuffix: twin ? `${label} ${attempt.model ?? index + 1}` : label,
+            ...(attempt.model ? { model: attempt.model } : {}),
+          }),
+        );
+      }
+    } catch (error) {
+      // All or nothing: a half-started comparison isn't one.
+      for (const row of rows) await this.#discard(row.id).catch(() => undefined);
+      throw error;
+    }
+    for (const row of rows) this.#firstTurn(row.id, params.prompt, context);
+    return rows.map((row) => this.#sessionView(this.#session(row.id)));
+  }
+
+  async #startSession(input: {
+    projectId: string;
+    provider: string;
+    model?: string;
+    mode: RuntimeMode;
+    prompt: string;
+    groupId?: string;
+    branchSuffix?: string;
+  }): Promise<SessionRow> {
+    this.#provider(input.provider);
     const row = await this.#manager
       .createSession({
-        projectId: params.projectId,
-        provider: params.provider,
-        title: titleFromPrompt(params.prompt),
-        policy: { mode: params.mode as RuntimeMode, interaction: "default" },
-        ...(params.model ? { model: params.model } : {}),
+        projectId: input.projectId,
+        provider: input.provider,
+        title: titleFromPrompt(input.prompt),
+        policy: { mode: input.mode, interaction: "default" },
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.groupId ? { groupId: input.groupId } : {}),
+        ...(input.branchSuffix ? { branchSuffix: input.branchSuffix } : {}),
       })
       .catch((error: Error) => {
         throw new UserError(error.message);
       });
     this.#publish(row.id);
-    void this.#manager.sendTurn(row.id, params.prompt).catch((error: Error) => {
-      this.#store.updateSession(row.id, { status: "error" });
-      this.#publish(row.id);
+    return row;
+  }
+
+  #firstTurn(sessionId: string, prompt: string, context: string | undefined): void {
+    void this.#manager.sendTurn(sessionId, prompt, context).catch((error: Error) => {
+      this.#store.updateSession(sessionId, { status: "error" });
+      this.#publish(sessionId);
       this.#emit({
         type: "agent",
-        sessionId: row.id,
+        sessionId,
         event: { type: "session.updated", status: "error", detail: error.message },
       });
     });
-    return this.#sessionView(this.#session(row.id));
+  }
+
+  /**
+   * What other sessions did, for an agent to read with a prompt: each one's
+   * task, its last summary and its diff. Read now, so later changes there
+   * don't leak in.
+   */
+  async #contextNote(sessionIds: ReadonlyArray<string> | undefined, self?: string): Promise<string | undefined> {
+    if (!sessionIds?.length) return undefined;
+    const parts: string[] = [];
+    for (const sessionId of new Set(sessionIds)) {
+      if (sessionId === self) continue;
+      const row = this.#session(sessionId);
+      const items = this.#store.items(sessionId);
+      const task = items.find((item) => item.kind === "user-message");
+      const summary = items.findLast((item) => item.kind === "agent-message");
+      const changes = await this.#changes(sessionId).catch(() => undefined);
+      const full = changes?.patch.trim() ?? "";
+      const patch = full.length > MAX_CONTEXT_PATCH ? `${full.slice(0, MAX_CONTEXT_PATCH)}\n… diff truncated …` : full;
+      parts.push(
+        [
+          `<session title="${row.title.replace(/"/g, "'")}" agent="${this.#provider(row.provider).label}"${row.branch ? ` branch="${row.branch}"` : ""}>`,
+          task?.kind === "user-message" ? `Task:\n${task.text.trim().slice(0, 4000)}` : "",
+          summary?.kind === "agent-message" ? `Its last message:\n${summary.text.trim().slice(0, 8000)}` : "",
+          patch ? `Its changes:\n\`\`\`diff\n${patch}\n\`\`\`` : "Its changes: none on disk.",
+          "</session>",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      );
+    }
+    if (parts.length === 0) return undefined;
+    return `The user attached work from other sessions in this app for you to use. It is for reference: those sessions work on their own branches, so their changes are not in your files.\n\n${parts.join("\n\n")}`;
   }
 
   async #changes(sessionId: string): Promise<ChangesView> {
@@ -473,6 +656,7 @@ export class DaemonService {
     try {
       const head = await headCommit(row.worktreePath);
       const tree = await snapshotTree(row.worktreePath);
+      this.#trees.set(sessionId, tree);
       const base = await diffBase({ worktree: row.worktreePath, baseCommit: row.baseCommit, baseBranch: row.baseBranch });
       const files = await changedFiles(row.worktreePath, base, tree);
       if (project) {
@@ -521,6 +705,7 @@ export class DaemonService {
     await deleteRefs(project.path, `refs/harness/checkpoints/${row.id}/`).catch(() => undefined);
     this.#store.updateSession(row.id, { outcome: "merged", landedCommit: commit, status: "stopped" });
     this.#overlaps.remove(row.id);
+    this.#trees.delete(row.id);
     // The base branch moved: the other sessions may now conflict with it.
     this.#overlaps.schedule(row.projectId);
     return this.#publish(row.id);
@@ -537,6 +722,7 @@ export class DaemonService {
     }
     this.#store.updateSession(row.id, { outcome: "discarded", status: "stopped" });
     this.#overlaps.remove(row.id);
+    this.#trees.delete(row.id);
     return this.#publish(row.id);
   }
 
@@ -548,6 +734,137 @@ export class DaemonService {
     });
     await this.#refreshDiff(params.sessionId);
     return this.#publish(params.sessionId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pull requests
+
+  #project(projectId: string) {
+    const project = this.#store.project(projectId);
+    if (!project) throw new UserError("That repository is no longer open in Harness.");
+    return project;
+  }
+
+  async #githubStatus(projectId: string): Promise<GitHubStatus> {
+    const project = this.#project(projectId);
+    const status = await this.#github.status();
+    if (status.kind !== "ready") return status;
+    return (await this.#github.repository(project.path)) ? status : { kind: "no-remote" };
+  }
+
+  /** A session that can be pushed: open, on a branch of its own, and not mid-turn. */
+  #pushable(sessionId: string) {
+    const row = this.#open(sessionId);
+    const project = this.#project(row.projectId);
+    if (!row.worktreePath || !row.branch) throw new UserError("This session works in your checkout directly, so it has no branch to push.");
+    if (this.#sessionView(row).status === "working") throw new UserError("Wait for the agent to finish, or stop it, before pushing.");
+    return { row, project, worktree: row.worktreePath, branch: row.branch };
+  }
+
+  async #openPr(params: Params<"sessions.openPr">): Promise<SessionView> {
+    const { row, project, worktree, branch } = this.#pushable(params.sessionId);
+    if (row.pr && row.pr.state !== "closed") throw new UserError(`This session already has pull request #${row.pr.number}.`);
+    if (!row.baseBranch) throw new UserError("This session didn't start from a branch, so there's nothing to open a pull request against.");
+    const status = await this.#githubStatus(row.projectId);
+    if (status.kind === "missing") throw new UserError("Install the GitHub CLI (gh) to open pull requests.", "gh-missing");
+    if (status.kind === "signed-out") throw new UserError("Sign in to the GitHub CLI first: run gh auth login in a terminal.", "gh-signed-out");
+    if (status.kind === "no-remote") throw new UserError("This repository isn't on GitHub, so there's nowhere to open a pull request.", "no-remote");
+    const remote = await pushRemote(project.path);
+    if (!remote) throw new UserError("This repository has no remote to push to.", "no-remote");
+    try {
+      const commit = await commitWorktree(worktree, params.title);
+      await pushBranch(worktree, remote, branch);
+      const tree = await snapshotTree(worktree);
+      const pr = await this.#github.createPullRequest(worktree, {
+        base: row.baseBranch,
+        head: branch,
+        title: params.title,
+        body: params.body,
+        draft: params.draft,
+      });
+      this.#store.updateSession(row.id, { pr: { ...pr, pushedCommit: commit, pushedTree: tree } });
+      this.#trees.set(row.id, tree);
+    } catch (error) {
+      throw new UserError((error as Error).message);
+    }
+    return this.#publish(row.id);
+  }
+
+  async #pushPr(params: Params<"sessions.pushPr">): Promise<SessionView> {
+    const { row, project, worktree, branch } = this.#pushable(params.sessionId);
+    if (!row.pr) throw new UserError("This session has no pull request yet.");
+    const remote = await pushRemote(project.path);
+    if (!remote) throw new UserError("This repository has no remote to push to.");
+    try {
+      const commit = await commitWorktree(worktree, params.message);
+      await pushBranch(worktree, remote, branch);
+      const tree = await snapshotTree(worktree);
+      this.#store.updateSession(row.id, { pr: { ...row.pr, pushedCommit: commit, pushedTree: tree } });
+      this.#trees.set(row.id, tree);
+    } catch (error) {
+      throw new UserError((error as Error).message);
+    }
+    return this.#refreshPr(row.id, false);
+  }
+
+  /**
+   * Reads the pull request's state from GitHub. Once it's merged, and nothing
+   * in the worktree is left unpushed, the session is done: its worktree goes,
+   * as after landing. Anything unpushed keeps it open for the user to decide.
+   */
+  async #refreshPr(sessionId: string, loud: boolean): Promise<SessionView> {
+    const row = this.#session(sessionId);
+    if (!row.pr) return this.#sessionView(row);
+    let state: SessionRow["pr"] & object;
+    try {
+      const info = await this.#github.pullRequest(row.worktreePath ?? this.#project(row.projectId).path, row.pr.number);
+      state = { ...row.pr, state: info.state, url: info.url };
+    } catch (error) {
+      if (loud) throw new UserError((error as Error).message);
+      return this.#sessionView(row);
+    }
+    this.#store.updateSession(row.id, { pr: state });
+    if (state.state === "merged" && !row.outcome && row.worktreePath && row.branch) {
+      const tree = await snapshotTree(row.worktreePath).catch(() => undefined);
+      if (tree === state.pushedTree && this.#sessionView(this.#session(row.id)).status !== "working") {
+        const project = this.#store.project(row.projectId);
+        await this.#manager.stop(row.id);
+        this.#closeShells(row.id);
+        if (project) {
+          await removeWorktree({ repo: project.path, worktree: { path: row.worktreePath, branch: row.branch } });
+          await deleteRefs(project.path, `refs/harness/checkpoints/${row.id}/`).catch(() => undefined);
+        }
+        this.#store.updateSession(row.id, { outcome: "merged", status: "stopped" });
+        this.#overlaps.remove(row.id);
+        this.#trees.delete(row.id);
+      }
+    }
+    return this.#publish(row.id);
+  }
+
+  async #refreshPullRequests(): Promise<void> {
+    for (const row of this.#store.sessions()) {
+      if (row.pr && !row.outcome && (row.pr.state === "open" || row.pr.state === "draft")) await this.#refreshPr(row.id, false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Project instructions
+
+  /** Agents whose instruction files count: built-in ones, and extra ones only once installed. */
+  #instructionReaders(): InstructionReader[] {
+    const installed = (id: string) => this.#agents.find((agent) => agent.id === id)?.status.install.kind === "installed";
+    return this.options.providers.flatMap((provider) =>
+      provider.instructionsFile && (!provider.optional || installed(provider.id))
+        ? [{ id: provider.id, label: provider.label, file: provider.instructionsFile }]
+        : [],
+    );
+  }
+
+  async #instructions(projectId: string): Promise<InstructionsView> {
+    const project = this.#project(projectId);
+    if (this.#agents.length === 0) await this.#refreshAgents();
+    return { projectId, ...(await readInstructions(project.path, this.#instructionReaders())) };
   }
 
   /** Measures every open session's changes, as on startup, so overlaps are known before any turn. */

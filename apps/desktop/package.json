@@ -13,6 +13,7 @@
     "@harness/agent-host": "workspace:*",
     "@harness/daemon": "workspace:*",
     "@harness/protocol": "workspace:*",
+    "@harness/provider-acp": "workspace:*",
     "@harness/provider-claude": "workspace:*",
     "@harness/provider-codex": "workspace:*",
     "node-pty": "1.1.0",

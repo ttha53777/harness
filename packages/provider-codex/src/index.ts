@@ -40,6 +40,7 @@ const KNOWN_LOCATIONS = [
 export class CodexProvider implements AgentProvider {
   readonly id = "codex";
   readonly label = "Codex";
+  readonly instructionsFile = "AGENTS.md";
   readonly auth: CodexAuth;
   #models: Promise<ModelInfo[]> | undefined;
 

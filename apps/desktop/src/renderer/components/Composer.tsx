@@ -1,11 +1,12 @@
-import type { AgentView, SessionView } from "@harness/daemon";
+import type { AgentView, Attempt, SessionView } from "@harness/daemon";
 import type { RuntimeMode } from "@harness/protocol";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Columns2, Plus, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
-import { agentReady, attempt, rememberProject, useStore } from "../lib/store.ts";
-import { sendMessage, startSession, stopSession } from "./actions.ts";
+import { agentReady, attempt, rememberProject, useStore, visibleAgents } from "../lib/store.ts";
+import { sendMessage, startGroup, startSession, stopSession } from "./actions.ts";
+import { AttachedChips, AttachMenu, toggled } from "./Attach.tsx";
 import { MentionMenu, RepoChip, useRepoMention } from "./RepoPicker.tsx";
 import { cx, Hint, Picker, type MenuOption } from "./ui.tsx";
 
@@ -69,11 +70,13 @@ export function SessionComposer({ session }: { readonly session: SessionView }) 
   const [text, setText] = useState(drafts.get(session.id) ?? "");
   const [focused, setFocused] = useState(false);
   const [sending, setSending] = useState(false);
+  const [attached, setAttached] = useState<string[]>([]);
   const agent = useStore((s) => s.agents.find((candidate) => candidate.id === session.provider));
   useAutosize(ref, text);
 
   useEffect(() => {
     setText(drafts.get(session.id) ?? "");
+    setAttached([]);
     ref.current?.focus();
   }, [session.id]);
 
@@ -85,10 +88,11 @@ export function SessionComposer({ session }: { readonly session: SessionView }) 
     const value = text.trim();
     if (!value || sending) return;
     setSending(true);
-    const ok = await sendMessage(session.id, value);
+    const ok = await sendMessage(session.id, value, attached);
     setSending(false);
     if (ok) {
       setText("");
+      setAttached([]);
       drafts.delete(session.id);
     }
   };
@@ -106,6 +110,7 @@ export function SessionComposer({ session }: { readonly session: SessionView }) 
   return (
     <div className="mx-auto w-full max-w-[720px] px-8 pb-5">
       <Shell focused={focused}>
+        <AttachedChips ids={attached} onRemove={(id) => setAttached((list) => list.filter((entry) => entry !== id))} />
         <textarea
           ref={ref}
           value={text}
@@ -126,6 +131,7 @@ export function SessionComposer({ session }: { readonly session: SessionView }) 
           className="selectable block max-h-80 min-h-[44px] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[14px] leading-[1.55] outline-none placeholder:text-ink3"
         />
         <div className="flex items-center gap-1 px-2.5 pb-2">
+          <AttachMenu projectId={session.projectId} exclude={session.id} selected={attached} onToggle={(id) => setAttached((list) => toggled(list, id))} />
           <span className="px-1.5 text-[12px] font-medium text-ink3">
             {agent?.label ?? session.provider}
             {model ? ` · ${model}` : ""}
@@ -152,7 +158,8 @@ export function SessionComposer({ session }: { readonly session: SessionView }) 
 export function NewSessionComposer({ projectId: initialProject }: { readonly projectId?: string }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const projects = useStore((s) => s.projects);
-  const agents = useStore((s) => s.agents);
+  const allAgents = useStore((s) => s.agents);
+  const agents = visibleAgents(allAgents);
   const defaultAgent = useStore((s) => s.defaultAgent);
   const defaultMode = useStore((s) => s.defaultMode);
   const lastProject = useStore((s) => s.lastProject);
@@ -169,6 +176,9 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [caret, setCaret] = useState(0);
+  const [attached, setAttached] = useState<string[]>([]);
+  /** Set when comparing: the same task on each of these. */
+  const [attempts, setAttempts] = useState<Attempt[] | null>(null);
   const mention = useRepoMention({ text, caret, projects });
   useAutosize(ref, text, 420);
 
@@ -197,18 +207,40 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
   }, [projectId, projects]);
   useEffect(() => setModel(undefined), [agentId]);
 
-  const ready = agentReady(agent);
   const chosenModel = model ?? defaultModel(agent);
+  const ready = attempts ? attempts.length >= 2 && attempts.every((a) => agentReady(agents.find((c) => c.id === a.provider))) : agentReady(agent);
   const canStart = ready && Boolean(projectId) && text.trim().length > 0 && !busy;
 
+  const compare = () => {
+    if (attempts) {
+      setAttempts(null);
+      return;
+    }
+    // The agent already picked, then the next ready agent; or the same agent on another model.
+    const first: Attempt = { provider: agentId, ...(chosenModel ? { model: chosenModel } : {}) };
+    const other = agents.find((candidate) => candidate.id !== agentId && agentReady(candidate));
+    const otherModel = modelOptions(agent).find((option) => option.value !== chosenModel)?.value;
+    const second: Attempt = other
+      ? { provider: other.id, ...(defaultModel(other) ? { model: defaultModel(other)! } : {}) }
+      : { provider: agentId, ...(otherModel ? { model: otherModel } : {}) };
+    setAttempts([first, second]);
+  };
+
   const start = async () => {
-    if (!canStart || !agent) return;
+    if (!canStart) return;
     setBusy(true);
-    const ok = await startSession({ projectId, provider: agent.id, mode, prompt: text.trim(), ...(chosenModel ? { model: chosenModel } : {}) });
+    const common = { projectId, mode, prompt: text.trim(), contextFrom: attached };
+    const ok = attempts
+      ? await startGroup({ ...common, attempts })
+      : agent
+        ? await startSession({ ...common, provider: agent.id, ...(chosenModel ? { model: chosenModel } : {}) })
+        : false;
     setBusy(false);
     if (ok) {
       drafts.delete(`new:${initialProject ?? ""}`);
       setText("");
+      setAttached([]);
+      setAttempts(null);
     }
   };
 
@@ -217,6 +249,7 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
       <div className="flex items-center gap-2 px-3 pt-3">
         <RepoChip projectId={projectId} onChange={pickRepo} />
       </div>
+      <AttachedChips ids={attached} onRemove={(id) => setAttached((list) => list.filter((entry) => entry !== id))} />
       <textarea
         ref={ref}
         value={text}
@@ -245,25 +278,103 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
         className="selectable block min-h-[96px] w-full resize-none bg-transparent px-4 pb-2 pt-2.5 text-[14px] leading-[1.6] outline-none placeholder:text-ink3"
       />
       <MentionMenu matches={mention.matches} active={mention.active} onHover={mention.setIndex} onPick={(project) => pickMention(project.id)} />
+      {attempts && <AttemptsRow attempts={attempts} agents={agents} onChange={setAttempts} />}
       <div className="flex items-center gap-0.5 px-2.5 pb-2.5">
-        <Picker
-          label="Agent"
-          value={agentId}
-          options={agents.map((candidate) => ({
-            value: candidate.id,
-            label: candidate.label,
-            ...(agentReady(candidate) ? {} : { detail: candidate.status.install.kind === "installed" ? "Not signed in" : "Not installed" }),
-          }))}
-          onChange={setAgentId}
-        />
-        {chosenModel && modelOptions(agent).length > 0 && (
-          <Picker label="Model" value={chosenModel} options={modelOptions(agent)} onChange={setModel} />
+        <AttachMenu projectId={projectId} selected={attached} onToggle={(id) => setAttached((list) => toggled(list, id))} />
+        {!attempts && (
+          <>
+            <Picker label="Agent" value={agentId} options={agentOptions(agents)} onChange={setAgentId} />
+            {chosenModel && modelOptions(agent).length > 0 && (
+              <Picker label="Model" value={chosenModel} options={modelOptions(agent)} onChange={setModel} />
+            )}
+          </>
         )}
         <Picker label="Permission mode" value={mode} options={MODE_OPTIONS} onChange={setMode} />
+        <Hint label={attempts ? "Run on one agent" : "Run on several agents and compare"}>
+          <button
+            onClick={compare}
+            aria-pressed={Boolean(attempts)}
+            className={cx(
+              "inline-flex h-6 items-center gap-1.5 rounded-ctl px-1.5 text-[12px] font-medium outline-none transition-colors",
+              attempts ? "bg-sel text-ink" : "text-ink2 hover:bg-hover hover:text-ink",
+            )}
+          >
+            <Columns2 size={13} strokeWidth={1.75} />
+            Compare
+          </button>
+        </Hint>
         <span className="flex-1" />
-        {busy && <span className="shimmer mr-2 text-[12px]">Creating worktree</span>}
+        {busy && <span className="shimmer mr-2 text-[12px]">{attempts ? "Creating worktrees" : "Creating worktree"}</span>}
         <SendButton mode="send" disabled={!canStart} onClick={() => void start()} />
       </div>
     </Shell>
+  );
+}
+
+function agentOptions(agents: ReadonlyArray<AgentView>): ReadonlyArray<MenuOption<string>> {
+  return agents.map((candidate) => ({
+    value: candidate.id,
+    label: candidate.label,
+    ...(agentReady(candidate) ? {} : { detail: candidate.status.install.kind === "installed" ? "Not signed in" : "Not installed" }),
+  }));
+}
+
+/** The agents a compared task runs on: two to four, each with its own model. */
+function AttemptsRow({
+  attempts,
+  agents,
+  onChange,
+}: {
+  readonly attempts: ReadonlyArray<Attempt>;
+  readonly agents: ReadonlyArray<AgentView>;
+  readonly onChange: (attempts: Attempt[]) => void;
+}) {
+  const update = (index: number, next: Attempt) => onChange(attempts.map((current, at) => (at === index ? next : current)));
+  return (
+    <div className="mx-2.5 mb-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-2">
+      <span className="px-1 text-[12px] text-ink3">Run on</span>
+      {attempts.map((entry, index) => {
+        const agent = agents.find((candidate) => candidate.id === entry.provider);
+        const models = modelOptions(agent);
+        const model = entry.model ?? defaultModel(agent);
+        return (
+          <span key={index} className="inline-flex h-7 items-center rounded-ctl border border-line bg-sunk pl-0.5 pr-0.5">
+            <Picker
+              label={`Agent ${index + 1}`}
+              value={entry.provider}
+              options={agentOptions(agents)}
+              onChange={(provider) => {
+                const next = agents.find((candidate) => candidate.id === provider);
+                const nextModel = defaultModel(next);
+                update(index, { provider, ...(nextModel ? { model: nextModel } : {}) });
+              }}
+            />
+            {model && models.length > 0 && (
+              <Picker label={`Model ${index + 1}`} value={model} options={models} onChange={(value) => update(index, { provider: entry.provider, model: value })} />
+            )}
+            {attempts.length > 2 && (
+              <button
+                aria-label={`Remove ${agent?.label ?? "agent"}`}
+                onClick={() => onChange(attempts.filter((_, at) => at !== index))}
+                className="flex size-5 items-center justify-center rounded text-ink3 hover:bg-hover hover:text-ink"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </span>
+        );
+      })}
+      {attempts.length < 4 && (
+        <Hint label="Add an agent">
+          <button
+            aria-label="Add an agent"
+            onClick={() => onChange([...attempts, { ...attempts[attempts.length - 1]! }])}
+            className="flex size-7 items-center justify-center rounded-ctl text-ink3 hover:bg-hover hover:text-ink"
+          >
+            <Plus size={14} />
+          </button>
+        </Hint>
+      )}
+    </div>
   );
 }

@@ -1,17 +1,17 @@
 import type { ProjectView, SessionView } from "@harness/daemon";
-import { ChevronRight, Folder, Monitor, Moon, MoreHorizontal, Plus, Search, SquarePen, Sun } from "lucide-react";
+import { ChevronRight, Columns2, Folder, GitPullRequest, Monitor, Moon, MoreHorizontal, Plus, Search, SquarePen, Sun } from "lucide-react";
 import { memo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { daemon } from "../lib/daemon.ts";
-import { agentReady, attempt, projectSessions, select, setCollapsed, setTheme, toast, useStore, type Theme } from "../lib/store.ts";
+import { agentReady, attempt, projectSessions, select, setCollapsed, setTheme, toast, useStore, visibleAgents, type Theme } from "../lib/store.ts";
 import { openRepository } from "./actions.ts";
 import { ConflictMark } from "./Overlaps.tsx";
 import { ago, cx, DiffCount, duration, Hint, IconButton, Kbd, Menu, MENU_ITEM, POPOVER, STATUS_LABEL, StatusDot, useNow } from "./ui.tsx";
 
 export function Sidebar({ onAgents }: { readonly onAgents: () => void }) {
   const projects = useStore((s) => s.projects);
-  const agents = useStore((s) => s.agents);
+  const agents = visibleAgents(useStore((s) => s.agents));
   const newActive = useStore((s) => s.selection?.kind === "new");
 
   return (
@@ -105,7 +105,9 @@ function ProjectGroup({ project }: { readonly project: ProjectView }) {
   const collapsed = useStore((s) => s.collapsed.includes(project.id));
   const [showLanded, setShowLanded] = useState(false);
   const open = sessions.filter((session) => !session.outcome);
-  const landed = sessions.filter((session) => session.outcome);
+  const all = entries(sessions);
+  const openEntries = all.filter((entry) => entry.sessions.some((session) => !session.outcome));
+  const doneEntries = all.filter((entry) => entry.sessions.every((session) => session.outcome));
   const folded = collapsed ? foldedStatus(open) : null;
 
   return (
@@ -139,6 +141,10 @@ function ProjectGroup({ project }: { readonly project: ProjectView }) {
               <Menu.Item className={MENU_ITEM} onSelect={() => select({ kind: "new", projectId: project.id })}>
                 New session
               </Menu.Item>
+              <Menu.Item className={MENU_ITEM} onSelect={() => useStore.setState({ instructionsFor: project.id })}>
+                Agent instructions…
+              </Menu.Item>
+              <Menu.Separator className="my-1 h-px bg-line" />
               <Menu.Item
                 className={MENU_ITEM}
                 onSelect={() =>
@@ -167,10 +173,8 @@ function ProjectGroup({ project }: { readonly project: ProjectView }) {
       </div>
       {!collapsed && (
         <div className="mb-1.5 flex flex-col">
-          {open.map((session) => (
-            <SessionRow key={session.id} session={session} />
-          ))}
-          {open.length === 0 && landed.length === 0 && (
+          {openEntries.map((entry) => <EntryRow key={entry.id} entry={entry} />)}
+          {openEntries.length === 0 && doneEntries.length === 0 && (
             <button
               onClick={() => select({ kind: "new", projectId: project.id })}
               className="flex h-[28px] w-full items-center rounded-ctl pl-[30px] pr-2 text-left text-[12.5px] text-ink3 hover:bg-hover hover:text-ink2"
@@ -178,21 +182,79 @@ function ProjectGroup({ project }: { readonly project: ProjectView }) {
               Start a session
             </button>
           )}
-          {landed.length > 0 && (
+          {doneEntries.length > 0 && (
             <>
               <button
                 onClick={() => setShowLanded(!showLanded)}
                 className="flex h-[26px] w-full items-center gap-1 rounded-ctl pl-[30px] pr-2 text-[12px] text-ink3 hover:text-ink2"
               >
-                {landed.length} done
+                {doneEntries.length} done
                 <ChevronRight size={11} className={cx("transition-transform", showLanded && "rotate-90")} />
               </button>
-              {showLanded && landed.map((session) => <SessionRow key={session.id} session={session} />)}
+              {showLanded && doneEntries.map((entry) => <EntryRow key={entry.id} entry={entry} />)}
             </>
           )}
         </div>
       )}
     </section>
+  );
+}
+
+/** A sidebar row: one session, or the attempts of one compared task. */
+interface Entry {
+  readonly id: string;
+  readonly group: boolean;
+  readonly sessions: SessionView[];
+}
+
+/** Sessions in sidebar order, with each comparison's attempts folded into one entry where its first one sits. */
+function entries(sessions: ReadonlyArray<SessionView>): Entry[] {
+  const result: Entry[] = [];
+  const groups = new Map<string, Entry>();
+  for (const session of sessions) {
+    if (!session.groupId) {
+      result.push({ id: session.id, group: false, sessions: [session] });
+      continue;
+    }
+    const existing = groups.get(session.groupId);
+    if (existing) existing.sessions.push(session);
+    else {
+      const entry: Entry = { id: session.groupId, group: true, sessions: [session] };
+      groups.set(session.groupId, entry);
+      result.push(entry);
+    }
+  }
+  return result;
+}
+
+function EntryRow({ entry }: { readonly entry: Entry }) {
+  return entry.group ? <GroupRow groupId={entry.id} sessions={entry.sessions} /> : <SessionRow session={entry.sessions[0]!} />;
+}
+
+const ATTENTION: ReadonlyArray<SessionView["status"]> = ["needs-you", "working", "failed", "ready", "idle", "landed"];
+
+function GroupRow({ groupId, sessions }: { readonly groupId: string; readonly sessions: ReadonlyArray<SessionView> }) {
+  const selected = useStore((s) => s.selection?.kind === "group" && s.selection.id === groupId);
+  const status = ATTENTION.find((candidate) => sessions.some((session) => session.status === candidate)) ?? "idle";
+  const title = sessions[0]?.title ?? "";
+  const done = sessions.every((session) => session.outcome);
+  return (
+    <button
+      onClick={() => select({ kind: "group", id: groupId })}
+      title={`${title} · ${sessions.length} attempts`}
+      aria-current={selected ? "page" : undefined}
+      className={cx(
+        "flex h-[30px] w-full items-center gap-2.5 rounded-ctl pl-[30px] pr-2 text-left transition-colors duration-[120ms]",
+        selected ? "bg-sel text-ink" : "text-ink2 hover:bg-hover hover:text-ink",
+      )}
+    >
+      <StatusDot status={status} />
+      <span className={cx("min-w-0 flex-1 truncate text-[13px]", done && "text-ink3")}>{title}</span>
+      <span className="flex shrink-0 items-center gap-1 text-[11.5px] text-ink3 tabular" aria-label={`${sessions.length} attempts`}>
+        <Columns2 size={12} strokeWidth={1.75} />
+        {sessions.length}
+      </span>
+    </button>
   );
 }
 
@@ -215,6 +277,11 @@ const SessionRow = memo(function SessionRow({ session }: { readonly session: Ses
       <span className="shrink-0 text-[11.5px] text-ink3 tabular">
         {session.status === "working" && session.turnStartedAt ? (
           duration(now - session.turnStartedAt)
+        ) : session.pr && session.pr.state !== "closed" && !session.outcome ? (
+          <span className="flex items-center gap-1" aria-label={`Pull request ${session.pr.number}`}>
+            <GitPullRequest size={12} strokeWidth={1.75} />
+            {session.pr.number}
+          </span>
         ) : session.status === "ready" && session.diff ? (
           <DiffCount added={session.diff.added} removed={session.diff.removed} />
         ) : (

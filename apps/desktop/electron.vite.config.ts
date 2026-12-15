@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 
 /** Workspace packages are TypeScript source: bundle them, and keep real npm dependencies external. */
-const WORKSPACE = ["@harness/agent-host", "@harness/daemon", "@harness/protocol", "@harness/provider-claude", "@harness/provider-codex"];
+const WORKSPACE = ["@harness/agent-host", "@harness/daemon", "@harness/protocol", "@harness/provider-acp", "@harness/provider-claude", "@harness/provider-codex"];
 
 /** A strict content security policy, added to production builds (the dev server needs inline scripts for hot reload). */
 const csp = {

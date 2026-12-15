@@ -2,12 +2,15 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { AsyncQueue } from "@harness/agent-host";
-import type { AgentEvent, AgentProvider, AgentSession, RequestAnswer, SessionOptions, UserTurn } from "@harness/protocol";
+import type { AgentEvent, AgentProvider, AgentStatus, AgentSession, RequestAnswer, SessionOptions, UserTurn } from "@harness/protocol";
 
 /** A provider that answers every turn with one message, and remembers how it was opened. */
 export class EchoProvider implements AgentProvider {
-  readonly id = "echo";
-  readonly label = "Echo";
+  constructor(
+    readonly id = "echo",
+    readonly label = "Echo",
+    readonly instructionsFile?: string,
+  ) {}
   readonly opened: SessionOptions[] = [];
   readonly auth = {
     status: async () => ({ kind: "signed-in" as const, method: "none" }),
@@ -16,7 +19,7 @@ export class EchoProvider implements AgentProvider {
     },
     logout: async () => ({ kind: "signed-out" as const, methods: [] }),
   };
-  async status() {
+  async status(): Promise<AgentStatus> {
     return { install: { kind: "installed" as const, path: "/bin/echo", version: "1.0.0" } };
   }
   async capabilities() {

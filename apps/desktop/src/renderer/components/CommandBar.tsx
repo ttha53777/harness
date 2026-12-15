@@ -19,6 +19,7 @@ export function CommandBar({ onAgents }: { readonly onAgents: () => void }) {
   const open = useStore((s) => s.commandBarOpen);
   const sessions = useStore((s) => s.sessions);
   const projects = useStore((s) => s.projects);
+  const agents = useStore((s) => s.agents);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const close = () => {
@@ -29,6 +30,7 @@ export function CommandBar({ onAgents }: { readonly onAgents: () => void }) {
 
   const commands = useMemo<Command[]>(() => {
     const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? "";
+    const agentName = (id: string) => agents.find((agent) => agent.id === id)?.label ?? id;
     return [
       { id: "new", label: "New session", hint: "⌘N", group: "Actions", run: () => select({ kind: "new" }) },
       ...projects.map((project) => ({
@@ -36,6 +38,12 @@ export function CommandBar({ onAgents }: { readonly onAgents: () => void }) {
         label: `New session in ${project.name}`,
         group: "Actions" as const,
         run: () => select({ kind: "new", projectId: project.id }),
+      })),
+      ...projects.map((project) => ({
+        id: `instructions:${project.id}`,
+        label: `Agent instructions in ${project.name}`,
+        group: "Actions" as const,
+        run: () => useStore.setState({ instructionsFor: project.id }),
       })),
       { id: "open", label: "Open a repository", hint: "⌘O", group: "Actions", run: () => void openRepository() },
       { id: "panel", label: "Toggle the changes panel", hint: "⌘\\", group: "Actions", run: () => togglePanel() },
@@ -48,13 +56,13 @@ export function CommandBar({ onAgents }: { readonly onAgents: () => void }) {
         .map((session) => ({
           id: session.id,
           label: session.title,
-          hint: projectName(session.projectId),
+          hint: `${agentName(session.provider)} · ${projectName(session.projectId)}`,
           group: "Sessions" as const,
           status: session.status,
           run: () => select({ kind: "session", id: session.id }),
         })),
     ];
-  }, [sessions, projects, onAgents]);
+  }, [sessions, projects, agents, onAgents]);
 
   const matches = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);

@@ -14,7 +14,12 @@ import { create } from "zustand";
 import { daemon, DaemonError } from "./daemon.ts";
 
 export type Theme = "system" | "light" | "dark";
-export type Selection = { readonly kind: "session"; readonly id: string } | { readonly kind: "new"; readonly projectId?: string } | null;
+export type Selection =
+  | { readonly kind: "session"; readonly id: string }
+  /** Attempts at one task, side by side. */
+  | { readonly kind: "group"; readonly id: string }
+  | { readonly kind: "new"; readonly projectId?: string }
+  | null;
 
 export interface Transcript {
   readonly turns: TurnView[];
@@ -72,6 +77,8 @@ interface State {
   readonly lastProject: string | null;
   /** Repositories folded away in the sidebar. */
   readonly collapsed: string[];
+  /** The repository whose agent instructions are being edited. */
+  readonly instructionsFor: string | null;
 }
 
 const saved = <T,>(key: string, fallback: T): T => {
@@ -108,6 +115,7 @@ export const useStore = create<State>(() => ({
   terminalOpen: {},
   lastProject: saved<string | null>("lastProject", null),
   collapsed: saved<string[]>("collapsed", []),
+  instructionsFor: null,
 }));
 
 /** Streamed text per item, kept apart so a delta re-renders only the item it belongs to. */
@@ -139,6 +147,11 @@ export async function attempt<T>(promise: Promise<T>): Promise<T | undefined> {
 export function select(selection: Selection): void {
   set({ selection });
   persist("selection", selection);
+  if (selection?.kind === "group") {
+    const members = groupSessions(get().sessions, selection.id);
+    for (const session of members) void loadTranscript(session.id);
+    if (members[0]) setCollapsed(members[0].projectId, false);
+  }
   if (selection?.kind === "session") {
     void loadTranscript(selection.id);
     const projectId = get().sessions[selection.id]?.projectId;
@@ -390,5 +403,18 @@ export function projectSessions(sessions: Record<string, SessionView>, projectId
 }
 
 export function agentReady(agent: AgentView | undefined): boolean {
-  return agent?.status.install.kind === "installed" && agent.status.auth?.kind === "signed-in";
+  const auth = agent?.status.auth?.kind;
+  return agent?.status.install.kind === "installed" && (auth === "signed-in" || auth === "unchecked");
+}
+
+/** Agents worth listing: every built-in one, and extra (ACP) agents once installed. */
+export function visibleAgents(agents: ReadonlyArray<AgentView>): AgentView[] {
+  return agents.filter((agent) => !agent.optional || agent.status.install.kind !== "not-installed");
+}
+
+/** The attempts of one task, in the order they were started. */
+export function groupSessions(sessions: Record<string, SessionView>, groupId: string): SessionView[] {
+  return Object.values(sessions)
+    .filter((session) => session.groupId === groupId)
+    .sort((a, b) => a.createdAt - b.createdAt);
 }

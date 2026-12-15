@@ -1,6 +1,6 @@
 import type { ChangesView, SessionView } from "@harness/daemon";
 import type { PlanStep } from "@harness/protocol";
-import { Check, Maximize2, Minimize2, X } from "lucide-react";
+import { Check, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
@@ -9,7 +9,8 @@ import { discardSession, landSession } from "./actions.ts";
 import { parseDiff, type DiffFile } from "./diff.ts";
 import { AddCommentButton, CommentEditor, CommentNote, CommentsBar, lineAnchor, newComment, useComments } from "./Comments.tsx";
 import { OverlapNotice, sharedFiles } from "./Overlaps.tsx";
-import { Button, cx, Dialog, DiffCount, IconButton } from "./ui.tsx";
+import { PullRequestDialog, pullRequestBody, PushDialog } from "./PullRequest.tsx";
+import { Button, cx, Dialog, DiffCount, IconButton, Menu, MENU_ITEM, POPOVER } from "./ui.tsx";
 
 export function ContextPanel({
   session,
@@ -62,9 +63,14 @@ export function ContextPanel({
           <X size={15} />
         </IconButton>
       </div>
-      {tab === "plan" && plan ? <PlanView steps={plan} /> : <Changes session={session} prompt={firstPrompt(transcript)} />}
+      {tab === "plan" && plan ? <PlanView steps={plan} /> : <Changes session={session} prompt={firstPrompt(transcript)} summary={lastSummary(transcript)} />}
     </aside>
   );
+}
+
+function lastSummary(transcript: Transcript | undefined): string | undefined {
+  const item = transcript?.items.findLast((candidate) => candidate.kind === "agent-message");
+  return item?.kind === "agent-message" ? item.text : undefined;
 }
 
 function firstPrompt(transcript: Transcript | undefined): string | undefined {
@@ -128,13 +134,23 @@ function PlanView({ steps }: { readonly steps: ReadonlyArray<PlanStep> }) {
 // ---------------------------------------------------------------------------
 // Changes
 
-function Changes({ session, prompt }: { readonly session: SessionView; readonly prompt: string | undefined }) {
+function Changes({
+  session,
+  prompt,
+  summary: agentSummary,
+}: {
+  readonly session: SessionView;
+  readonly prompt: string | undefined;
+  readonly summary: string | undefined;
+}) {
   const version = useStore((s) => s.changesVersion[session.id] ?? 0);
   const focus = useStore((s) => s.changesFile);
   const [changes, setChanges] = useState<ChangesView | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [landing, setLanding] = useState(false);
   const [discarding, setDiscarding] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [pushing, setPushing] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -183,9 +199,14 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDiscarding(true)}>
           Discard
         </Button>
-        <Button size="sm" variant="primary" disabled={busy || changes.files.length === 0 || !session.baseBranch} onClick={() => setLanding(true)}>
-          Land on {session.baseBranch ?? "base"}
-        </Button>
+        <ShipButton
+          session={session}
+          disabled={busy || !session.baseBranch}
+          empty={changes.files.length === 0}
+          onLand={() => setLanding(true)}
+          onOpenPr={() => setOpening(true)}
+          onPush={() => setPushing(true)}
+        />
       </div>
 
       <OverlapNotice session={session} />
@@ -229,6 +250,14 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
         message={commitMessage(session.title, prompt)}
         summary={`${changes.files.length} ${changes.files.length === 1 ? "file" : "files"}, +${total.added} −${total.removed}`}
       />
+      <PullRequestDialog
+        open={opening}
+        onOpenChange={setOpening}
+        session={session}
+        title={commitMessage(session.title, prompt).split("\n")[0]!}
+        body={pullRequestBody(agentSummary, prompt)}
+      />
+      {session.pr && <PushDialog open={pushing} onOpenChange={setPushing} session={session} />}
       <Dialog
         open={discarding}
         onOpenChange={setDiscarding}
@@ -251,7 +280,78 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
   );
 }
 
-function LandDialog({
+/**
+ * How a session's work leaves Harness: landed straight on its base branch, or
+ * pushed as a pull request. With a pull request open, pushing comes first.
+ */
+function ShipButton({
+  session,
+  disabled,
+  empty,
+  onLand,
+  onOpenPr,
+  onPush,
+}: {
+  readonly session: SessionView;
+  readonly disabled: boolean;
+  readonly empty: boolean;
+  readonly onLand: () => void;
+  readonly onOpenPr: () => void;
+  readonly onPush: () => void;
+}) {
+  const pr = session.pr && session.pr.state !== "closed" ? session.pr : null;
+  const base = session.baseBranch ?? "base";
+  const main = pr
+    ? { label: pr.unpushed ? `Push to #${pr.number}` : `Pushed to #${pr.number}`, run: onPush, off: !pr.unpushed || pr.state === "merged" }
+    : { label: `Land on ${base}`, run: onLand, off: empty };
+  return (
+    <div className="flex">
+      <Button size="sm" variant="primary" className="rounded-r-none" disabled={disabled || main.off} onClick={main.run}>
+        {main.label}
+      </Button>
+      <Menu.Root>
+        <Menu.Trigger
+          disabled={disabled}
+          aria-label="More ways to ship"
+          className="flex h-6 w-5 items-center justify-center rounded-r-ctl border-l border-bg/25 bg-ink text-bg outline-none hover:bg-ink/85 disabled:pointer-events-none disabled:opacity-45"
+        >
+          <ChevronDown size={12} strokeWidth={2.25} />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content align="end" sideOffset={6} className={POPOVER}>
+            {pr ? (
+              <>
+                <Menu.Item className={MENU_ITEM} onSelect={() => void window.harness.openExternal(pr.url)}>
+                  View #{pr.number} on GitHub
+                </Menu.Item>
+                <Menu.Item className={MENU_ITEM} disabled={empty} onSelect={onLand}>
+                  Land on {base} instead
+                </Menu.Item>
+              </>
+            ) : (
+              <>
+                <Menu.Item className={MENU_ITEM} disabled={empty} onSelect={onLand}>
+                  <span className="flex flex-col">
+                    <span>Land on {base}</span>
+                    <span className="text-[12px] text-ink3">One commit on your branch, here on this Mac</span>
+                  </span>
+                </Menu.Item>
+                <Menu.Item className={MENU_ITEM} disabled={empty} onSelect={onOpenPr}>
+                  <span className="flex flex-col">
+                    <span>Open pull request…</span>
+                    <span className="text-[12px] text-ink3">Push the branch and open it on GitHub</span>
+                  </span>
+                </Menu.Item>
+              </>
+            )}
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu.Root>
+    </div>
+  );
+}
+
+export function LandDialog({
   open,
   onOpenChange,
   session,
@@ -339,7 +439,7 @@ interface LineComments {
   readonly setWriting: (key: string | null) => void;
 }
 
-const FileDiff = memo(function FileDiff({
+export const FileDiff = memo(function FileDiff({
   file,
   sessionId,
   commentable,

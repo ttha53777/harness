@@ -41,8 +41,22 @@ export interface SessionRow {
   readonly landedCommit: string | null;
   /** Context for the agent with the next message, such as that its files were reverted. */
   readonly pendingNote: string | null;
+  /** Shared by the attempts of one task run on several agents at once. */
+  readonly groupId: string | null;
+  /** The pull request the session's branch was pushed to, if any. */
+  readonly pr: PullRequestRecord | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface PullRequestRecord {
+  readonly number: number;
+  readonly url: string;
+  readonly state: "open" | "draft" | "merged" | "closed";
+  /** The commit last pushed, to tell whether there is anything new to push. */
+  readonly pushedCommit: string;
+  /** The pushed tree, to tell whether the worktree changed since. */
+  readonly pushedTree: string;
 }
 
 export interface DiffStat {
@@ -145,6 +159,10 @@ const MIGRATIONS: ReadonlyArray<string> = [
   ALTER TABLE turns ADD COLUMN reverted INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN pending_note TEXT;
   `,
+  `
+  ALTER TABLE sessions ADD COLUMN group_id TEXT;
+  ALTER TABLE sessions ADD COLUMN pr TEXT;
+  `,
 ];
 
 /** How many saved events to keep per session. Projections, not the log, are the source of truth. */
@@ -229,11 +247,15 @@ export class Store {
   }
 
   addSession(
-    session: Omit<SessionRow, "createdAt" | "updatedAt" | "status" | "diff" | "outcome" | "landedCommit" | "pendingNote">,
+    session: Omit<SessionRow, "createdAt" | "updatedAt" | "status" | "diff" | "outcome" | "landedCommit" | "pendingNote" | "groupId" | "pr"> & {
+      readonly groupId?: string | null;
+    },
   ): SessionRow {
     const now = Date.now();
     const row: SessionRow = {
       ...session,
+      groupId: session.groupId ?? null,
+      pr: null,
       status: "starting",
       diff: null,
       outcome: null,
@@ -245,8 +267,8 @@ export class Store {
     this.#db
       .prepare(
         `INSERT INTO sessions (id, project_id, provider, native_id, title, cwd, worktree_path, branch, base_commit,
-           base_branch, policy, model, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           base_branch, policy, model, status, group_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         row.id,
@@ -262,6 +284,7 @@ export class Store {
         JSON.stringify(row.policy),
         row.model,
         row.status,
+        row.groupId,
         row.createdAt,
         row.updatedAt,
       );
@@ -283,7 +306,7 @@ export class Store {
   updateSession(
     id: string,
     fields: Partial<
-      Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model" | "diff" | "outcome" | "landedCommit" | "pendingNote">
+      Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model" | "diff" | "outcome" | "landedCommit" | "pendingNote" | "pr">
     >,
   ): void {
     const sets: string[] = [];
@@ -298,11 +321,12 @@ export class Store {
       outcome: "outcome",
       landedCommit: "landed_commit",
       pendingNote: "pending_note",
+      pr: "pr",
     };
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
       sets.push(`${columns[key]} = ?`);
-      values.push(key === "policy" || key === "diff" ? (value === null ? null : JSON.stringify(value)) : value);
+      values.push(key === "policy" || key === "diff" || key === "pr" ? (value === null ? null : JSON.stringify(value)) : value);
     }
     if (sets.length === 0) return;
     this.#db.prepare(`UPDATE sessions SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...(values as Array<string | number | null>), Date.now(), id);
@@ -492,6 +516,8 @@ function sessionFromRow(row: Record<string, unknown>): SessionRow {
     outcome: (row.outcome as SessionRow["outcome"]) ?? null,
     landedCommit: (row.landed_commit as string | null) ?? null,
     pendingNote: (row.pending_note as string | null) ?? null,
+    groupId: (row.group_id as string | null) ?? null,
+    pr: row.pr ? (JSON.parse(row.pr as string) as PullRequestRecord) : null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };

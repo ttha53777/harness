@@ -363,7 +363,7 @@ function stepTitle(item: TurnItem): string {
   }
 }
 
-function AgentMessage({ item }: { readonly item: Extract<TurnItem, { kind: "agent-message" }> }) {
+export function AgentMessage({ item }: { readonly item: Extract<TurnItem, { kind: "agent-message" }> }) {
   const live = useLive((s) => s[item.id]);
   const text = item.status === "in-progress" ? (live ?? item.text) : item.text;
   if (!text.trim()) return null;

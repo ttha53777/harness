@@ -27,6 +27,10 @@ export interface CreateSessionInput {
   readonly model?: string;
   /** Work in a new worktree (the default) or directly in the repository. */
   readonly isolation?: "worktree" | "local";
+  /** Links the attempts of one task run on several agents. */
+  readonly groupId?: string;
+  /** Added to the branch name, to tell attempts at the same task apart. */
+  readonly branchSuffix?: string;
 }
 
 export interface TurnResult {
@@ -94,7 +98,7 @@ export class SessionManager {
     const worktree =
       input.isolation === "local"
         ? undefined
-        : await createWorktree({ repo: project.path, root: this.options.worktreeRoot, slug: slugify(input.title) });
+        : await createWorktree({ repo: project.path, root: this.options.worktreeRoot, slug: input.branchSuffix ? `${slugify(input.title, 28)}-${slugify(input.branchSuffix, 14)}` : slugify(input.title) });
     if (worktree && project.setupCommand) {
       const setup = await runSetup({ worktree: worktree.path, repo: project.path, command: project.setupCommand });
       if (!setup.ok) {
@@ -115,6 +119,7 @@ export class SessionManager {
       baseBranch: worktree?.baseBranch ?? null,
       policy: input.policy,
       model: input.model ?? null,
+      ...(input.groupId ? { groupId: input.groupId } : {}),
     });
   }
 
@@ -123,7 +128,8 @@ export class SessionManager {
    * if it isn't running. Resolves once the agent has accepted the turn; use
    * `waitForTurn` for its end.
    */
-  async sendTurn(sessionId: string, text: string): Promise<string> {
+  /** `context` is extra for the agent to read with this message only, such as another session's work. */
+  async sendTurn(sessionId: string, text: string, context?: string): Promise<string> {
     const live = await this.#ensureLive(sessionId);
     const row = this.#session(sessionId);
     const turnId = randomUUID();
@@ -135,9 +141,10 @@ export class SessionManager {
       });
       this.#checkpoints.set(turnId, checkpoint);
     }
-    const note = this.#session(sessionId).pendingNote;
+    const pending = this.#session(sessionId).pendingNote;
+    const note = [pending, context].filter(Boolean).join("\n\n");
     await live.agent.startTurn({ turnId, text, ...(note ? { note } : {}) });
-    if (note) this.store.updateSession(sessionId, { pendingNote: null });
+    if (pending) this.store.updateSession(sessionId, { pendingNote: null });
     return turnId;
   }
 

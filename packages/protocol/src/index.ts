@@ -64,7 +64,13 @@ export interface AuthMethod {
 export type AuthState =
   | { readonly kind: "signed-in"; readonly method: string; readonly account?: string; readonly plan?: string }
   | { readonly kind: "signed-out"; readonly methods: ReadonlyArray<AuthMethod> }
-  | { readonly kind: "unknown"; readonly detail: string };
+  | { readonly kind: "unknown"; readonly detail: string }
+  /**
+   * The agent can't say whether it's signed in without starting a session, so
+   * it's treated as usable: a session that needs sign-in fails with an `auth`
+   * failure, and these methods sign in.
+   */
+  | { readonly kind: "unchecked"; readonly detail: string; readonly methods: ReadonlyArray<AuthMethod> };
 
 export type InstallState =
   | { readonly kind: "installed"; readonly path: string; readonly version: string }
@@ -329,6 +335,16 @@ export interface AgentProvider {
   readonly id: string;
   readonly label: string;
   readonly auth: AgentAuth;
+  /**
+   * The project instructions file the agent reads at a repository's root, such
+   * as AGENTS.md or CLAUDE.md, when it reads one and follows `@AGENTS.md` imports
+   * in it (or reads AGENTS.md itself).
+   */
+  readonly instructionsFile?: string;
+  /** An extra agent: listed only once it's installed. */
+  readonly optional?: boolean;
+  /** Where to read how to install it. */
+  readonly installUrl?: string;
   /** Passive: never opens a session, starts MCP servers or runs hooks. */
   status(): Promise<AgentStatus>;
   capabilities(): Promise<Capabilities>;

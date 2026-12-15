@@ -4,6 +4,7 @@
  */
 import { DaemonService, UserError, type ClientMessage, type ServerMessage } from "@harness/daemon";
 import { ClaudeProvider } from "@harness/provider-claude";
+import { acpProviders } from "@harness/provider-acp";
 import { CodexProvider } from "@harness/provider-codex";
 import type { MessagePortMain } from "electron";
 
@@ -12,7 +13,7 @@ if (!dataDir) throw new Error("HARNESS_DATA_DIR is not set.");
 
 const service = await DaemonService.start({
   dataDir,
-  providers: [new ClaudeProvider(), new CodexProvider()],
+  providers: [new ClaudeProvider(), new CodexProvider(), ...acpProviders()],
 });
 
 function attach(port: MessagePortMain): void {

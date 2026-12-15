@@ -389,3 +389,26 @@ export async function gitVersion(): Promise<string | undefined> {
     return undefined;
   }
 }
+
+/**
+ * Commits everything in a worktree to its branch, as the user (their own git
+ * name and email), for a pull request. Returns the new HEAD, or the old one
+ * when there was nothing to commit.
+ */
+export async function commitWorktree(worktree: string, message: string): Promise<string> {
+  await git(worktree, ["add", "-A"]);
+  const staged = await runCommand("git", ["diff", "--cached", "--quiet"], { cwd: worktree });
+  if (staged.code !== 0) await git(worktree, ["commit", "-q", "-m", message]);
+  return headCommit(worktree);
+}
+
+/** The remote a checkout pushes to: origin when there is one. */
+export async function pushRemote(repo: string): Promise<string | undefined> {
+  const remotes = (await git(repo, ["remote"])).split("\n").map((line) => line.trim()).filter(Boolean);
+  return remotes.includes("origin") ? "origin" : remotes[0];
+}
+
+/** Pushes a branch and sets it to track the remote one. */
+export async function pushBranch(worktree: string, remote: string, branch: string): Promise<void> {
+  await git(worktree, ["push", "-q", "-u", remote, `HEAD:refs/heads/${branch}`]);
+}

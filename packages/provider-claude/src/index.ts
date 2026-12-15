@@ -40,6 +40,7 @@ const KNOWN_LOCATIONS = [
 export class ClaudeProvider implements AgentProvider {
   readonly id = "claude-code";
   readonly label = "Claude Code";
+  readonly instructionsFile = "CLAUDE.md";
   readonly auth: ClaudeAuth;
 
   constructor(private readonly config: ClaudeProviderConfig = {}) {

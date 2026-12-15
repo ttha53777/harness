@@ -7,6 +7,9 @@ import { daemon } from "../lib/daemon.ts";
 import { openRepository, stopSession } from "./actions.ts";
 import { AgentList, AgentsDialog, LoginDialog } from "./Agents.tsx";
 import { CommandBar } from "./CommandBar.tsx";
+import { CompareScreen } from "./Compare.tsx";
+import { InstructionsDialog } from "./Instructions.tsx";
+import { PrChip } from "./PullRequest.tsx";
 import { NewSessionComposer, SessionComposer } from "./Composer.tsx";
 import { ContextPanel } from "./ContextPanel.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -20,6 +23,7 @@ export function App() {
   const projects = useStore((s) => s.projects);
   const selection = useStore((s) => s.selection);
   const [agentsOpen, setAgentsOpen] = useState(false);
+  const instructionsFor = useStore((s) => s.instructionsFor);
   useGlobalKeys();
 
   let body: React.ReactNode;
@@ -33,6 +37,8 @@ export function App() {
         <main className="flex min-w-0 flex-1">
           {selection?.kind === "session" ? (
             <SessionScreen sessionId={selection.id} />
+          ) : selection?.kind === "group" ? (
+            <CompareScreen groupId={selection.id} />
           ) : (
             <NewSessionScreen {...(selection?.kind === "new" && selection.projectId ? { projectId: selection.projectId } : {})} />
           )}
@@ -45,6 +51,7 @@ export function App() {
       {body}
       <AgentsDialog open={agentsOpen} onOpenChange={setAgentsOpen} />
       <CommandBar onAgents={() => setAgentsOpen(true)} />
+      {instructionsFor && <InstructionsDialog projectId={instructionsFor} onClose={() => useStore.setState({ instructionsFor: null })} />}
       <Toasts />
     </HintProvider>
   );
@@ -158,6 +165,16 @@ function SessionScreen({ sessionId }: { readonly sessionId: string }) {
     if (session && !transcript) void loadTranscript(sessionId);
   }, [sessionId, session, transcript]);
 
+  // An open pull request may have been merged or closed on GitHub: look when the session is opened or the window comes back.
+  const prOpen = session?.pr && (session.pr.state === "open" || session.pr.state === "draft") && !session.outcome;
+  useEffect(() => {
+    if (!prOpen) return;
+    const refresh = () => void daemon.request("sessions.refreshPr", { sessionId }).catch(() => undefined);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [prOpen, sessionId]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "r" && event.metaKey) {
@@ -247,6 +264,7 @@ function SessionHeader({ session }: { readonly session: SessionView }) {
           </span>
         )}
       </div>
+      <PrChip session={session} className="hidden @md:inline-flex" />
       <span className="hidden shrink-0 text-[12px] text-ink3 @lg:inline">
         {session.outcome === "discarded" ? "Discarded" : STATUS_LABEL[session.status]}
         <span className="hidden @2xl:inline"> · {agent?.label ?? session.provider}</span>
@@ -346,7 +364,12 @@ function useGlobalKeys() {
       const { selection } = useStore.getState();
       if (event.metaKey && !event.shiftKey && !event.altKey) {
         if (event.key === "n") {
-          const projectId = selection?.kind === "session" ? sessions[selection.id]?.projectId : undefined;
+          const projectId =
+            selection?.kind === "session"
+              ? sessions[selection.id]?.projectId
+              : selection?.kind === "group"
+                ? Object.values(sessions).find((session) => session.groupId === selection.id)?.projectId
+                : undefined;
           select(projectId ? { kind: "new", projectId } : { kind: "new" });
         }
         else if (event.key === "o") void openRepository();

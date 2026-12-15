@@ -5,7 +5,7 @@ import { Copy, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
-import { agentReady, attempt, onTerminal, toast, useStore } from "../lib/store.ts";
+import { agentReady, attempt, onTerminal, toast, useStore, visibleAgents } from "../lib/store.ts";
 import { terminalTheme as themeFor } from "./Terminal.tsx";
 import { Button, cx, Dialog, IconButton } from "./ui.tsx";
 
@@ -25,6 +25,7 @@ function statusLine(agent: AgentView): string {
     return ["Signed in", auth.account, plan].filter(Boolean).join(" · ");
   }
   if (auth.kind === "signed-out") return "Not signed in";
+  if (auth.kind === "unchecked") return `Version ${install.version} · ${auth.detail}`;
   return auth.detail;
 }
 
@@ -40,7 +41,7 @@ export function AgentRow({ agent, onSignIn }: { readonly agent: AgentView; reado
         <div className="truncate text-[12px] text-ink3">{statusLine(agent)}</div>
       </div>
       {agent.status.install.kind !== "installed" ? (
-        <Button size="sm" onClick={() => void window.harness.openExternal(INSTALL_URLS[agent.id] ?? "https://www.google.com/search?q=" + encodeURIComponent(agent.label))}>
+        <Button size="sm" onClick={() => void window.harness.openExternal(agent.installUrl ?? INSTALL_URLS[agent.id] ?? "https://www.google.com/search?q=" + encodeURIComponent(agent.label))}>
           How to install
         </Button>
       ) : auth?.kind === "signed-out" ? (
@@ -51,6 +52,10 @@ export function AgentRow({ agent, onSignIn }: { readonly agent: AgentView; reado
             </Button>
           ))}
         </div>
+      ) : auth?.kind === "unchecked" ? (
+        <Button size="sm" variant="ghost" onClick={() => onSignIn(agent, auth.methods[0]!.id)}>
+          {auth.methods[0]!.label}
+        </Button>
       ) : ready ? (
         <Button size="sm" variant="ghost" onClick={() => void attempt(daemon.request("agents.logout", { agentId: agent.id }))}>
           Sign out
@@ -61,13 +66,31 @@ export function AgentRow({ agent, onSignIn }: { readonly agent: AgentView; reado
 }
 
 export function AgentList({ onSignIn }: { readonly onSignIn: (agent: AgentView, methodId: string) => void }) {
-  const agents = useStore((s) => s.agents);
+  const all = useStore((s) => s.agents);
+  const agents = visibleAgents(all);
+  const extra = all.filter((agent) => agent.optional && agent.status.install.kind === "not-installed");
   return (
-    <div className="divide-y divide-line">
-      {agents.map((agent) => (
-        <AgentRow key={agent.id} agent={agent} onSignIn={onSignIn} />
-      ))}
-      {agents.length === 0 && <p className="shimmer py-3 text-[13px]">Looking for agents on this Mac</p>}
+    <div>
+      <div className="divide-y divide-line">
+        {agents.map((agent) => (
+          <AgentRow key={agent.id} agent={agent} onSignIn={onSignIn} />
+        ))}
+        {all.length === 0 && <p className="shimmer py-3 text-[13px]">Looking for agents on this Mac</p>}
+      </div>
+      {extra.length > 0 && (
+        <p className="mt-2 text-[12px] leading-[1.55] text-ink3">
+          Harness also works with{" "}
+          {extra.map((agent, index) => (
+            <span key={agent.id}>
+              <button className="underline decoration-line-strong underline-offset-2 hover:text-ink2" onClick={() => void window.harness.openExternal(agent.installUrl ?? "")}>
+                {agent.label}
+              </button>
+              {index < extra.length - 2 ? ", " : index === extra.length - 2 ? " and " : ""}
+            </span>
+          ))}{" "}
+          through the Agent Client Protocol. Install one and it shows up here.
+        </p>
+      )}
     </div>
   );
 }
