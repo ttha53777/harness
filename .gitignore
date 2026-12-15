@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.log
+# local runs of the headless scripts
+.harness/

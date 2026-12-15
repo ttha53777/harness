@@ -1,0 +1,19 @@
+{
+  "name": "@harness/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@harness/protocol": "workspace:*",
+    "@harness/agent-host": "workspace:*",
+    "@harness/provider-claude": "workspace:*",
+    "@harness/provider-codex": "workspace:*",
+    "better-sqlite3": "12.11.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13"
+  }
+}

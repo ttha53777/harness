@@ -1,0 +1,13 @@
+{
+  "$comment": "Oldest versions Harness is tested against, and releases known to break it. Bump when adapters are verified against a newer release.",
+  "agents": {
+    "claude-code": {
+      "minimum": "2.1.0",
+      "broken": []
+    },
+    "codex": {
+      "minimum": "0.177.0",
+      "broken": []
+    }
+  }
+}
