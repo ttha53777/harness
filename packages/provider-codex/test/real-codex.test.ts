@@ -42,7 +42,7 @@ describe.skipIf(!existsSync(pinned))("real codex app-server (pinned)", () => {
     const auth = new CodexAuth({ binaryPath: async () => pinned, env: async () => env });
     const flow = await auth.login("chatgpt");
     expect(await flow.url).toMatch(/^https:\/\/auth\.openai\.com\//);
-    expect(flow.acceptsCode).toBe(false);
+    expect(flow.kind).toBe("browser");
     await flow.cancel();
     expect((await flow.done).kind).toBe("signed-out");
   }, 60_000);

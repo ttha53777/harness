@@ -14,6 +14,7 @@
  *
  * Runs in a throwaway git repository. Approvals are accepted automatically.
  */
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ import { parseArgs } from "node:util";
 
 import { checkEventStream } from "@harness/agent-host";
 import { git, SessionManager, Store } from "@harness/daemon";
-import type { AgentEvent, AgentProvider, RuntimePolicy } from "@harness/protocol";
+import type { AgentEvent, AgentProvider, AuthState, RuntimePolicy } from "@harness/protocol";
 import { ClaudeProvider } from "@harness/provider-claude";
 import { CodexProvider } from "@harness/provider-codex";
 
@@ -55,16 +56,26 @@ if (values.login) {
     const method = values.method ?? status.auth.methods[0]?.id;
     if (!method) throw new Error(`${entry.provider.label} offers no sign-in method here.`);
     const flow = await entry.provider.auth.login(method);
-    const [url, code] = await Promise.all([flow.url, flow.userCode]);
-    log(`Sign in to ${entry.provider.label} in your browser:\n  ${url ?? "(the agent opened it)"}`);
-    if (code) log(`Enter this code there: ${code}`);
-    if (flow.acceptsCode) {
-      log("Then paste the code the page shows you, and press Enter:");
-      const pasted = await new Promise<string>((resolve) => process.stdin.once("data", (data) => resolve(String(data).trim())));
-      process.stdin.pause();
-      await flow.submitCode(pasted);
+    let done: AuthState;
+    if (flow.kind === "terminal") {
+      // The agent's own login, in this terminal: what the user types goes to it, not to Harness.
+      log(`Signing in to ${entry.provider.label} in its own login:`);
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(flow.command.file, [...flow.command.args], {
+          env: flow.command.env,
+          ...(flow.command.cwd ? { cwd: flow.command.cwd } : {}),
+          stdio: "inherit",
+        });
+        child.once("error", reject);
+        child.once("exit", () => resolve());
+      });
+      done = await entry.provider.auth.status();
+    } else {
+      const [url, code] = await Promise.all([flow.url, flow.userCode]);
+      log(`Sign in to ${entry.provider.label} in your browser:\n  ${url ?? "(the agent opened it)"}`);
+      if (code) log(`Enter this code there: ${code}`);
+      done = await flow.done;
     }
-    const done = await flow.done;
     log(`${entry.provider.label}: ${done.kind}${done.kind === "signed-in" && done.account ? ` as ${done.account}` : ""}.`);
   }
 }

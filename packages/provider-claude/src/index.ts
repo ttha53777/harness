@@ -12,7 +12,7 @@ import type { SDKMessage, SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAuth } from "./auth.ts";
 import { ClaudeSession, type ClaudeSessionDeps } from "./session.ts";
 
-export { ClaudeAuth, parseAuthStatus } from "./auth.ts";
+export { ClaudeAuth, CLAUDE_METHODS, parseAuthStatus } from "./auth.ts";
 export { ClaudeEventMapper } from "./mapper.ts";
 export { approvalRequest, claudeMode, permissionResult, questionRequest, questionResult } from "./permissions.ts";
 export { ClaudeSession, type ClaudeSessionDeps } from "./session.ts";
@@ -25,8 +25,6 @@ export interface ClaudeProviderConfig {
   readonly configDir?: string;
   /** Variables set on purpose for this instance, such as an API key or a router URL. */
   readonly env?: Readonly<Record<string, string>>;
-  /** See `ClaudeAuthOptions.subscriptionSignIn`. Off until Anthropic approves it. */
-  readonly subscriptionSignIn?: boolean;
   readonly settingSources?: SettingSource[];
   readonly onSdkMessage?: (message: SDKMessage) => void;
   readonly onPermission?: ClaudeSessionDeps["onPermission"];
@@ -48,7 +46,6 @@ export class ClaudeProvider implements AgentProvider {
     this.auth = new ClaudeAuth({
       binaryPath: () => this.#binaryPath(),
       env: () => this.#environment(),
-      ...(config.subscriptionSignIn === undefined ? {} : { subscriptionSignIn: config.subscriptionSignIn }),
     });
   }
 

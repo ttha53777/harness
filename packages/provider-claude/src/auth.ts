@@ -1,26 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir } from "node:os";
 
-import { killGroup, runCommand, spawnGroup, TextTail } from "@harness/agent-host";
-import type { AgentAuth, AuthMethod, AuthState, LoginFlow } from "@harness/protocol";
+import { runCommand } from "@harness/agent-host";
+import type { AgentAuth, AuthMethod, AuthState, TerminalLogin } from "@harness/protocol";
 
 export interface ClaudeAuthOptions {
   /** Resolves the user's own `claude` executable. */
   readonly binaryPath: () => Promise<string>;
   /** Environment for the CLI, already free of stray credentials. */
   readonly env: () => Promise<Record<string, string>>;
-  /**
-   * Offer sign-in with a Claude subscription. Anthropic does not allow
-   * third-party products to offer claude.ai login unless it has approved them,
-   * so this stays off until it has.
-   */
-  readonly subscriptionSignIn?: boolean;
 }
 
-const CONSOLE: AuthMethod = { id: "console", label: "Anthropic Console (API billing)" };
-const SUBSCRIPTION: AuthMethod = { id: "claudeai", label: "Claude subscription", requiresVendorApproval: true };
+/**
+ * Claude Code's own sign-in methods, all offered. Anthropic's terms allow an
+ * end user to sign in to the unmodified Claude Code binary with their own
+ * subscription, and don't allow hosts to restrict its built-in methods.
+ */
+export const CLAUDE_METHODS: ReadonlyArray<AuthMethod> = [
+  { id: "claudeai", label: "Claude subscription" },
+  { id: "console", label: "Anthropic Console (API billing)" },
+];
 
 /** The parts of `claude auth status --json` Harness reads. */
 export function parseAuthStatus(stdout: string, methods: ReadonlyArray<AuthMethod>): AuthState {
@@ -46,16 +45,12 @@ export function parseAuthStatus(stdout: string, methods: ReadonlyArray<AuthMetho
 
 /**
  * Sign-in through the unmodified Claude Code CLI. Harness never reads, stores
- * or sends Claude's credentials: it starts `claude auth login`, relays the URL
- * the CLI prints and the one-time code the user pastes, and reads the result
- * from `claude auth status`.
+ * or passes on Claude's credentials: the user signs in inside `claude auth
+ * login` running in a terminal, pastes any code there, and Harness reads the
+ * result from `claude auth status`.
  */
 export class ClaudeAuth implements AgentAuth {
   constructor(private readonly options: ClaudeAuthOptions) {}
-
-  get methods(): ReadonlyArray<AuthMethod> {
-    return this.options.subscriptionSignIn ? [CONSOLE, SUBSCRIPTION] : [CONSOLE];
-  }
 
   async status(): Promise<AuthState> {
     const result = await runCommand(await this.options.binaryPath(), ["auth", "status", "--json"], {
@@ -64,49 +59,21 @@ export class ClaudeAuth implements AgentAuth {
     });
     if (result.timedOut) return { kind: "unknown", detail: "Claude Code took too long to report its sign-in status." };
     // `auth status` exits non-zero when signed out but still prints JSON.
-    return parseAuthStatus(result.stdout, this.methods);
+    return parseAuthStatus(result.stdout, CLAUDE_METHODS);
   }
 
-  async login(methodId: string): Promise<LoginFlow> {
-    const method = this.methods.find((m) => m.id === methodId);
-    if (!method) throw new Error(`Sign-in method "${methodId}" is not available.`);
-
-    // Run in an empty folder so the CLI picks up no project settings.
-    const directory = await mkdtemp(join(tmpdir(), "harness-claude-login-"));
-    const child = spawnGroup(await this.options.binaryPath(), ["auth", "login", `--${methodId}`], {
-      cwd: directory,
-      env: await this.options.env(),
-    });
-    const output = new TextTail(16_384);
-    let resolveUrl: (url: string | undefined) => void = () => {};
-    const url = new Promise<string | undefined>((resolve) => (resolveUrl = resolve));
-    const onData = (chunk: string) => {
-      output.append(chunk);
-      const match = output.text.match(/https:\/\/\S+/);
-      if (match) resolveUrl(match[0]);
-    };
-    child.stdout?.setEncoding("utf8").on("data", onData);
-    child.stderr?.setEncoding("utf8").on("data", onData);
-
-    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-    const done = exited.then(async () => {
-      resolveUrl(undefined);
-      await rm(directory, { recursive: true, force: true });
-      return this.status();
-    });
-
+  async login(methodId: string): Promise<TerminalLogin> {
+    if (!CLAUDE_METHODS.some((method) => method.id === methodId)) {
+      throw new Error(`Claude Code has no sign-in method "${methodId}".`);
+    }
     return {
+      kind: "terminal",
       id: randomUUID(),
-      url,
-      userCode: Promise.resolve(undefined),
-      acceptsCode: true,
-      submitCode: async (code: string) => {
-        child.stdin?.write(`${code.trim()}\n`);
-      },
-      done,
-      cancel: async () => {
-        await killGroup(child);
-        await exited;
+      command: {
+        file: await this.options.binaryPath(),
+        args: ["auth", "login", `--${methodId}`],
+        env: await this.options.env(),
+        cwd: homedir(),
       },
     };
   }

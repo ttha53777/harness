@@ -4,9 +4,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { ClaudeAuth, claudeMode, parseAuthStatus } from "../src/index.ts";
+import { ClaudeAuth, CLAUDE_METHODS, claudeMode, parseAuthStatus } from "../src/index.ts";
 
-const methods = [{ id: "console", label: "Anthropic Console (API billing)" }];
+const methods = CLAUDE_METHODS;
 
 describe("parseAuthStatus", () => {
   it("reads a signed-in status", () => {
@@ -38,31 +38,21 @@ describe("ClaudeAuth", () => {
     expect(await auth.status()).toEqual({ kind: "signed-out", methods });
   });
 
-  it("offers subscription sign-in only when enabled", () => {
-    const env = async () => ({});
-    const binaryPath = async () => "claude";
-    expect(new ClaudeAuth({ binaryPath, env }).methods.map((m) => m.id)).toEqual(["console"]);
-    expect(new ClaudeAuth({ binaryPath, env, subscriptionSignIn: true }).methods.map((m) => m.id)).toEqual([
-      "console",
-      "claudeai",
-    ]);
+  it("offers every sign-in method Claude Code has, subscription first", () => {
+    expect(CLAUDE_METHODS.map((m) => m.id)).toEqual(["claudeai", "console"]);
   });
 
-  it("refuses a method that is not offered", async () => {
+  it("refuses a method Claude Code doesn't have", async () => {
     const auth = new ClaudeAuth({ binaryPath: async () => "claude", env: async () => ({}) });
-    await expect(auth.login("claudeai")).rejects.toThrow(/not available/);
+    await expect(auth.login("password")).rejects.toThrow(/no sign-in method/);
   });
 
-  it("runs the CLI's own login and relays the URL it prints and the code", async () => {
-    const bin = await fakeClaude(
-      `if [ "$1 $2" = "auth login" ]; then echo "Open https://claude.ai/oauth/authorize?x=1 to sign in"; read code; [ "$code" = "abc123" ] && exit 0; exit 1; fi
-       echo '{"loggedIn":true,"authMethod":"console"}'`,
-    );
-    const auth = new ClaudeAuth({ binaryPath: async () => bin, env: async () => ({ PATH: "/usr/bin:/bin" }) });
-    const flow = await auth.login("console");
-    expect(await flow.url).toBe("https://claude.ai/oauth/authorize?x=1");
-    await flow.submitCode(" abc123 ");
-    expect(await flow.done).toEqual({ kind: "signed-in", method: "console" });
+  it("signs in inside Claude Code's own login, run in a terminal, never relaying codes", async () => {
+    const env = { PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: "/tmp/claude-2" };
+    const auth = new ClaudeAuth({ binaryPath: async () => "/opt/claude", env: async () => env });
+    const flow = await auth.login("claudeai");
+    expect(flow).toMatchObject({ kind: "terminal", command: { file: "/opt/claude", args: ["auth", "login", "--claudeai"], env } });
+    expect(Object.keys(flow)).not.toContain("submitCode");
   });
 });
 

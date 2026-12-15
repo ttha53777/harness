@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { AgentAuth, AuthMethod, AuthState, LoginFlow } from "@harness/protocol";
+import type { AgentAuth, AuthMethod, AuthState, BrowserLogin } from "@harness/protocol";
 
 import { startAppServer, type AppServer, type AppServerOptions } from "./app-server.ts";
 import type { AccountLoginCompletedNotification } from "./generated/v2/AccountLoginCompletedNotification.ts";
@@ -68,7 +68,7 @@ export class CodexAuth implements AgentAuth {
     }
   }
 
-  async login(methodId: string): Promise<LoginFlow> {
+  async login(methodId: string): Promise<BrowserLogin> {
     if (methodId !== "chatgpt" && methodId !== "chatgptDeviceCode") {
       throw new Error(`Sign-in method "${methodId}" is not available.`);
     }
@@ -104,13 +104,10 @@ export class CodexAuth implements AgentAuth {
     });
 
     return {
+      kind: "browser",
       id: loginId ?? randomUUID(),
       url: Promise.resolve(url),
       userCode: Promise.resolve(userCode),
-      acceptsCode: false,
-      submitCode: async () => {
-        throw new Error("Codex sign-in finishes in the browser; there is no code to paste.");
-      },
       done,
       cancel: async () => {
         if (loginId !== undefined && !server.rpc.isClosed) {

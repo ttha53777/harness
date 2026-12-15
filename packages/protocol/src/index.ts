@@ -59,8 +59,6 @@ export interface Capabilities {
 export interface AuthMethod {
   readonly id: string;
   readonly label: string;
-  /** The method may only be offered once the agent's vendor approves it for Harness. */
-  readonly requiresVendorApproval?: boolean;
 }
 
 export type AuthState =
@@ -86,23 +84,38 @@ export interface AgentStatus {
 }
 
 /**
- * A sign-in run by the agent's own CLI. Harness relays only what the CLI asks
- * the user for (a URL to open, a one-time code to paste back).
+ * A sign-in that the agent completes itself: it gives a URL (and, for
+ * device-code sign-in, a code to enter there), and the vendor's site hands
+ * the result straight back to the agent. Harness only shows the URL and code.
  */
-export interface LoginFlow {
+export interface BrowserLogin {
+  readonly kind: "browser";
   readonly id: string;
-  /** Resolves with the URL the CLI asks the user to open, when it gives one. */
   readonly url: Promise<string | undefined>;
-  /** A code the user enters on the agent vendor's site (device-code sign-in), when there is one. */
   readonly userCode: Promise<string | undefined>;
-  /** Whether the CLI expects a one-time code pasted back through `submitCode`. */
-  readonly acceptsCode: boolean;
-  /** Passes a one-time code to the CLI. */
-  submitCode(code: string): Promise<void>;
-  /** Settles when the CLI exits, with the state `status` then reports. */
+  /** Settles when the agent reports the sign-in finished, with its new state. */
   readonly done: Promise<AuthState>;
   cancel(): Promise<void>;
 }
+
+/**
+ * A sign-in the user does in the agent's own CLI. Harness runs the command in
+ * a terminal the user types into, so anything the user pastes (such as a
+ * one-time code) goes to the agent and never through Harness. When the
+ * terminal exits, check `status` again.
+ */
+export interface TerminalLogin {
+  readonly kind: "terminal";
+  readonly id: string;
+  readonly command: {
+    readonly file: string;
+    readonly args: ReadonlyArray<string>;
+    readonly env: Readonly<Record<string, string>>;
+    readonly cwd?: string;
+  };
+}
+
+export type LoginFlow = BrowserLogin | TerminalLogin;
 
 export interface AgentAuth {
   status(): Promise<AuthState>;
