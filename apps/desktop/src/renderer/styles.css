@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Geist";
+  src: url("../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+
+/* Monochrome surfaces; the four status hues are the only colour. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0f0f11);
+  --side: light-dark(#f7f7f8, #141417);
+  --raised: light-dark(#ffffff, #1b1b1f);
+  --sunk: light-dark(#f3f3f5, #17171a);
+  --line: light-dark(#e6e6e9, #26262b);
+  --line-strong: light-dark(#d4d4d9, #34343a);
+  --sel: light-dark(#ececef, #232328);
+  --hover: light-dark(#f1f1f3, #1d1d21);
+  --ink: light-dark(#121214, #ececee);
+  --ink2: light-dark(#5b5b63, #a3a3aa);
+  --ink3: light-dark(#7c7c84, #6f6f77);
+  --run: light-dark(#2f6bf0, #5b8cff);
+  --ask: light-dark(#e2600f, #ff7a33);
+  --ok: light-dark(#178a56, #3dbb78);
+  --bad: light-dark(#d9363b, #ff5a5f);
+  --add: light-dark(#e9f6ee, #14281d);
+  --del: light-dark(#fcebeb, #2e1618);
+  --add-strong: light-dark(#cdebd8, #1d3d2a);
+  --del-strong: light-dark(#f6d2d2, #4a2023);
+  --shadow: light-dark(0 8px 30px rgb(0 0 0 / 0.12), 0 8px 30px rgb(0 0 0 / 0.5));
+  --sans: "Geist", system-ui, -apple-system, sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-side: var(--side);
+  --color-raised: var(--raised);
+  --color-sunk: var(--sunk);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-sel: var(--sel);
+  --color-hover: var(--hover);
+  --color-ink: var(--ink);
+  --color-ink2: var(--ink2);
+  --color-ink3: var(--ink3);
+  --color-run: var(--run);
+  --color-ask: var(--ask);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-add: var(--add);
+  --color-del: var(--del);
+  --color-add-strong: var(--add-strong);
+  --color-del-strong: var(--del-strong);
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+  --radius-ctl: 6px;
+  --radius-pop: 10px;
+  --shadow-pop: var(--shadow);
+}
+
+@layer base {
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 13px/1.45 var(--sans);
+  font-feature-settings: "ss01";
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+  overflow: hidden;
+}
+input, textarea, button, select { font: inherit; color: inherit; }
+button { cursor: default; }
+.selectable, .selectable * { user-select: text; cursor: auto; }
+.drag { -webkit-app-region: drag; }
+.no-drag { -webkit-app-region: no-drag; }
+.tabular { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 40%, transparent); outline-offset: 1px; border-radius: 6px; }
+::selection { background: color-mix(in srgb, var(--run) 28%, transparent); }
+
+/* Scrollbars that stay out of the way. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink3) 35%, transparent); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--ink3) 60%, transparent); }
+::-webkit-scrollbar-corner { background: transparent; }
+}
+
+/* "Working" is a slow shimmer on the word, never a spinner. */
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@utility shimmer {
+  background: linear-gradient(90deg, var(--ink3) 0%, var(--ink3) 40%, var(--ink) 50%, var(--ink3) 60%, var(--ink3) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.4s linear infinite;
+}
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@utility pulse { animation: pulse-dot 1.6s ease-in-out infinite; }
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@utility rise { animation: rise 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .shimmer { animation: none; color: var(--ink3); background: none; }
+  .pulse, .rise { animation: none; }
+  * { transition: none !important; }
+}
+
+@layer components {
+/* Agent prose: reading size, about 72 characters a line. */
+.prose { font-size: 14px; line-height: 1.62; color: var(--ink); max-width: 72ch; }
+.prose > * + * { margin-top: 0.7em; }
+.prose h1, .prose h2, .prose h3, .prose h4 { font-weight: 600; line-height: 1.3; margin-top: 1.2em; }
+.prose h1 { font-size: 17px; } .prose h2 { font-size: 15.5px; } .prose h3, .prose h4 { font-size: 14px; }
+.prose ul, .prose ol { padding-left: 1.3em; }
+.prose ul { list-style: disc; } .prose ol { list-style: decimal; }
+.prose li + li { margin-top: 0.25em; }
+.prose li::marker { color: var(--ink3); }
+.prose a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink3); text-underline-offset: 2px; }
+.prose strong { font-weight: 600; }
+.prose code { font: 12.5px/1.4 var(--mono); background: var(--sunk); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.3em; }
+.prose pre { font: 12.5px/1.55 var(--mono); background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.prose pre code { background: none; border: 0; padding: 0; }
+.prose blockquote { border-left: 2px solid var(--line-strong); padding-left: 12px; color: var(--ink2); }
+.prose table { border-collapse: collapse; font-size: 13px; }
+.prose th, .prose td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
+.prose th { font-weight: 600; background: var(--sunk); }
+.prose hr { border: 0; border-top: 1px solid var(--line); }
+}
+
+/* xterm draws its own canvas; keep its frame flush. */
+.xterm { padding: 10px 12px; height: 100%; }
+.xterm-viewport { background: transparent !important; }

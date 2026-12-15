@@ -1,7 +1,7 @@
 import type { AgentEvent, Failure, FailureKind, TurnEndStatus, TurnItem, Usage } from "@harness/protocol";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
-import { completeToolItem, itemForToolUse, PLAN_TOOLS, planFromTodos, toolResultText } from "./tools.ts";
+import { completeToolItem, HIDDEN_TOOLS, itemForToolUse, PLAN_TOOLS, TaskList, toolResultText } from "./tools.ts";
 
 type Json = Record<string, unknown>;
 
@@ -47,6 +47,7 @@ export class ClaudeEventMapper {
   readonly #text = new Map<string, string>();
   readonly #skippedTools = new Set<string>();
   readonly #declinedTools = new Set<string>();
+  readonly #tasks = new TaskList();
   #lastError: Failure | undefined;
   #rateLimitResetsAt: number | undefined;
 
@@ -83,7 +84,7 @@ export class ClaudeEventMapper {
       case "assistant":
         return this.#turnId ? this.#mapAssistant(message) : [];
       case "user":
-        return this.#turnId ? this.#mapToolResults(message.message as unknown as Json) : [];
+        return this.#turnId ? this.#mapToolResults(message.message as unknown as Json, message.tool_use_result) : [];
       case "rate_limit_event": {
         const info = message.rate_limit_info;
         if (info.status === "rejected" && typeof info.resetsAt === "number") {
@@ -189,7 +190,12 @@ export class ClaudeEventMapper {
         const input = isRecord(block.input) ? block.input : {};
         if (PLAN_TOOLS.has(block.name)) {
           this.#skippedTools.add(block.id);
-          events.push({ type: "plan.updated", turnId, steps: planFromTodos(input) });
+          const steps = this.#tasks.apply({ id: block.id, name: block.name, input });
+          if (steps) events.push({ type: "plan.updated", turnId, steps });
+          continue;
+        }
+        if (HIDDEN_TOOLS.has(block.name)) {
+          this.#skippedTools.add(block.id);
           continue;
         }
         events.push(
@@ -205,13 +211,16 @@ export class ClaudeEventMapper {
     return events;
   }
 
-  #mapToolResults(body: Json): AgentEvent[] {
+  #mapToolResults(body: Json, structured: unknown): AgentEvent[] {
     const events: AgentEvent[] = [];
     if (!Array.isArray(body.content)) return events;
     for (const block of body.content) {
       if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
       const id = block.tool_use_id;
-      if (this.#skippedTools.delete(id)) continue;
+      if (this.#skippedTools.delete(id)) {
+        if (block.is_error !== true) this.#tasks.created(id, structured, toolResultText(block.content));
+        continue;
+      }
       const item = this.#items.get(id);
       if (!item || item.status !== "in-progress") continue;
       events.push(

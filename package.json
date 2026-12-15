@@ -7,13 +7,14 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/desktop/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "tsc -p tsconfig.json && vitest run",
+    "check": "tsc -p tsconfig.json && tsc -p apps/desktop/tsconfig.json && vitest run",
     "exit-test": "tsx scripts/exit-test.ts",
     "record:claude": "tsx scripts/record-claude.ts",
-    "record:codex": "tsx scripts/record-codex.ts"
+    "record:codex": "tsx scripts/record-codex.ts",
+    "dev": "corepack pnpm --filter @harness/desktop dev"
   },
   "devDependencies": {
     "@harness/agent-host": "workspace:*",

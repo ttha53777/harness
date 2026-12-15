@@ -104,6 +104,9 @@ export class ClaudeProvider implements AgentProvider {
     return agentEnvironment(process.env, {
       path: await loginShellPath(),
       configured: {
+        // Claude Code keeps its task list (TaskCreate, TaskUpdate) to interactive
+        // sessions unless this is set; Harness shows that list as the plan.
+        CLAUDE_CODE_ENABLE_TODO_TOOLS: "true",
         ...this.config.env,
         ...(this.config.configDir === undefined ? {} : { CLAUDE_CONFIG_DIR: this.config.configDir }),
       },

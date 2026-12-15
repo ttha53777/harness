@@ -41,7 +41,71 @@ interface ItemContext {
 }
 
 /** Tools whose calls become a plan update rather than a transcript item. */
-export const PLAN_TOOLS = new Set(["TodoWrite"]);
+export const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate"]);
+
+/**
+ * Tools that are the agent's own bookkeeping: loading deferred tools and
+ * reading its task list. They show nothing worth a line in the transcript.
+ */
+export const HIDDEN_TOOLS = new Set(["ToolSearch", "TaskList", "TaskGet"]);
+
+interface Task {
+  subject: string;
+  status: PlanStep["status"];
+}
+
+/**
+ * The agent's task list, rebuilt from its TaskCreate and TaskUpdate calls
+ * (Claude Code's newer form of TodoWrite). Ids come from TaskCreate's result;
+ * a create is held by its tool_use id until that result names its id.
+ */
+export class TaskList {
+  readonly #tasks = new Map<string, Task>();
+  readonly #pending = new Map<string, Task>();
+  #created = 0;
+
+  /** Applies a plan tool call. Returns the steps to show, or undefined if nothing visible changed. */
+  apply(use: ToolUse): PlanStep[] | undefined {
+    const input = use.input;
+    if (use.name === "TodoWrite") return planFromTodos(input);
+    if (use.name === "TaskCreate") {
+      const subject = str(input.subject) ?? str(input.description);
+      if (!subject) return undefined;
+      this.#pending.set(use.id, { subject, status: "pending" });
+      return this.steps();
+    }
+    if (use.name === "TaskUpdate") {
+      const id = str(input.taskId);
+      const task = id === undefined ? undefined : this.#tasks.get(id);
+      if (!id || !task) return undefined;
+      if (input.status === "deleted") this.#tasks.delete(id);
+      else {
+        if (input.status === "completed") task.status = "completed";
+        else if (input.status === "in_progress") task.status = "in-progress";
+        else if (input.status === "pending") task.status = "pending";
+        task.subject = str(input.subject) ?? task.subject;
+      }
+      return this.steps();
+    }
+    return undefined;
+  }
+
+  /** Settles a TaskCreate once its result names the new task's id. */
+  created(toolUseId: string, result: unknown, text: string): void {
+    const task = this.#pending.get(toolUseId);
+    if (!task) return;
+    this.#pending.delete(toolUseId);
+    this.#created++;
+    const structured =
+      typeof result === "object" && result !== null && "task" in result ? (result as { task?: { id?: unknown } }).task?.id : undefined;
+    const id = typeof structured === "string" ? structured : (text.match(/#(\d+)/)?.[1] ?? String(this.#created));
+    this.#tasks.set(id, task);
+  }
+
+  steps(): PlanStep[] {
+    return [...this.#tasks.values(), ...this.#pending.values()].map((task) => ({ text: task.subject, status: task.status }));
+  }
+}
 
 /** Builds the in-progress item for a tool call. */
 export function itemForToolUse(use: ToolUse, context: ItemContext): TurnItem {

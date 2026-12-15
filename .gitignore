@@ -5,3 +5,4 @@ coverage/
 *.log
 # local runs of the headless scripts
 .harness/
+out/
