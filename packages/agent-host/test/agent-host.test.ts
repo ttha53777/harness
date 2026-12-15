@@ -2,13 +2,14 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentEvent } from "@harness/protocol";
+import type { AgentEvent, AgentSession } from "@harness/protocol";
 import { describe, expect, it } from "vitest";
 
 import {
   AsyncQueue,
   agentEnvironment,
   checkEventStream,
+  runScenario,
   checkVersion,
   compareVersions,
   findExecutable,
@@ -159,5 +160,43 @@ describe("checkEventStream", () => {
         "turn t2 never ended",
       ]),
     );
+  });
+});
+
+describe("shared scenario suite", () => {
+  /** A session that ignores Stop and leaves its command running. */
+  function stubborn(): AgentSession {
+    const events = new AsyncQueue<AgentEvent>();
+    return {
+      nativeId: "n",
+      events,
+      async startTurn(turn) {
+        events.push({ type: "turn.started", turnId: turn.turnId });
+        events.push({ type: "item.updated", item: { id: "p", turnId: turn.turnId, kind: "user-message", status: "completed", text: turn.text } });
+        events.push({ type: "item.updated", item: { id: "c", turnId: turn.turnId, kind: "command", status: "in-progress", command: "sleep", output: "" } });
+        events.push({ type: "turn.ended", turnId: turn.turnId, status: "completed", reusable: true });
+      },
+      async interrupt() {},
+      async respond() {},
+      async close() {
+        events.end();
+      },
+    };
+  }
+
+  it("reports an adapter that ignores Stop", async () => {
+    const run = await runScenario("interrupt", stubborn());
+    expect(run.problems).toEqual(
+      expect.arrayContaining([
+        "turn ended completed, expected interrupted",
+        "a command was left in progress",
+        expect.stringMatching(/^conformance: .*still in progress/),
+      ]),
+    );
+  });
+
+  it("reports an adapter that never asks for approval", async () => {
+    const run = await runScenario("approve-command", stubborn());
+    expect(run.problems).toContain("no command approval resolved as accept");
   });
 });

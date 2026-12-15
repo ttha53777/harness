@@ -23,3 +23,4 @@ export {
 } from "./versions.ts";
 export { checkEventStream } from "./conformance.ts";
 export { resolveInstall } from "./install.ts";
+export * from "./suite.ts";
