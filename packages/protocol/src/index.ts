@@ -91,8 +91,12 @@ export interface AgentStatus {
  */
 export interface LoginFlow {
   readonly id: string;
-  /** Resolves with the URL the CLI asks the user to open, when it prints one. */
+  /** Resolves with the URL the CLI asks the user to open, when it gives one. */
   readonly url: Promise<string | undefined>;
+  /** A code the user enters on the agent vendor's site (device-code sign-in), when there is one. */
+  readonly userCode: Promise<string | undefined>;
+  /** Whether the CLI expects a one-time code pasted back through `submitCode`. */
+  readonly acceptsCode: boolean;
   /** Passes a one-time code to the CLI. */
   submitCode(code: string): Promise<void>;
   /** Settles when the CLI exits, with the state `status` then reports. */

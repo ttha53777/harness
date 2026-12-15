@@ -12,5 +12,8 @@
   },
   "devDependencies": {
     "@openai/codex": "0.177.4"
+  },
+  "scripts": {
+    "generate": "tsx scripts/generate.ts"
   }
 }

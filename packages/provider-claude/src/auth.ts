@@ -98,6 +98,8 @@ export class ClaudeAuth implements AgentAuth {
     return {
       id: randomUUID(),
       url,
+      userCode: Promise.resolve(undefined),
+      acceptsCode: true,
       submitCode: async (code: string) => {
         child.stdin?.write(`${code.trim()}\n`);
       },
