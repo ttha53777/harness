@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
 import { agentReady, attempt, onTerminal, toast, useStore } from "../lib/store.ts";
+import { terminalTheme as themeFor } from "./Terminal.tsx";
 import { Button, cx, Dialog, IconButton } from "./ui.tsx";
 
 const INSTALL_URLS: Record<string, string> = {
@@ -242,22 +243,4 @@ export function LoginDialog({ agent, methodId, onClose }: { readonly agent: Agen
       )}
     </Dialog>
   );
-}
-
-function themeFor() {
-  // Resolve light-dark() through a probe element.
-  const probe = document.createElement("span");
-  document.body.append(probe);
-  const resolve = (variable: string) => {
-    probe.style.color = `var(${variable})`;
-    return getComputedStyle(probe).color;
-  };
-  const theme = {
-    background: resolve("--sunk"),
-    foreground: resolve("--ink"),
-    cursor: resolve("--ink"),
-    selectionBackground: "rgba(91, 140, 255, 0.3)",
-  };
-  probe.remove();
-  return theme;
 }

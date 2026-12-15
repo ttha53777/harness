@@ -136,8 +136,7 @@ const HARNESS_IDENTITY = {
  * commands that need commits (such as merge-tree). No ref points at it and
  * nothing in the worktree changes; git cleans it up in time.
  */
-export async function snapshotCommit(worktree: string, tree: string): Promise<string> {
-  const head = (await git(worktree, ["rev-parse", "HEAD"])).trim();
+export async function snapshotCommit(worktree: string, tree: string, head: string): Promise<string> {
   return (await git(worktree, ["commit-tree", tree, "-p", head, "-m", "Harness snapshot"], { env: HARNESS_IDENTITY })).trim();
 }
 
@@ -159,6 +158,10 @@ export async function mergeConflicts(repo: string, ours: string, theirs: string)
 }
 
 /** The commit a branch points at, or undefined if it doesn't exist. */
+export async function headCommit(worktree: string): Promise<string> {
+  return (await git(worktree, ["rev-parse", "HEAD"])).trim();
+}
+
 export async function branchTip(repo: string, branch: string): Promise<string | undefined> {
   try {
     return (await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).trim() || undefined;

@@ -4,10 +4,11 @@ import { Check, Maximize2, Minimize2, X } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
-import { togglePanel, useStore, type Transcript } from "../lib/store.ts";
+import { setComments, togglePanel, useStore, type ReviewComment, type Transcript } from "../lib/store.ts";
 import { discardSession, landSession } from "./actions.ts";
 import { parseDiff, type DiffFile } from "./diff.ts";
-import { OverlapNotice } from "./Overlaps.tsx";
+import { AddCommentButton, CommentEditor, CommentNote, CommentsBar, lineAnchor, newComment, useComments } from "./Comments.tsx";
+import { OverlapNotice, sharedFiles } from "./Overlaps.tsx";
 import { Button, cx, Dialog, DiffCount, IconButton } from "./ui.tsx";
 
 export function ContextPanel({
@@ -151,6 +152,7 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
   }, [session.id, version]);
 
   const files = useMemo(() => parseDiff(changes?.patch ?? ""), [changes]);
+  const shared = useMemo(() => sharedFiles(session), [session]);
 
   useEffect(() => {
     if (!focus || !scroller.current) return;
@@ -197,6 +199,14 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
               className={cx("flex h-7 w-full items-center gap-2 px-3 text-left hover:bg-hover", focus === file.path && "bg-sel")}
             >
               <FilePath path={file.path} />
+              {shared.has(file.path) && (
+                <span
+                  title={`${shared.get(file.path)!.conflict ? "Conflicts with" : "Also changed by"} ${shared.get(file.path)!.with.join(", ")}`}
+                  className={cx("shrink-0 text-[11px]", shared.get(file.path)!.conflict ? "font-medium text-ink" : "text-ink3")}
+                >
+                  {shared.get(file.path)!.conflict ? "conflict" : "shared"}
+                </span>
+              )}
               {file.binary ? <span className="text-[11.5px] text-ink3">binary</span> : <DiffCount added={file.added} removed={file.removed} />}
             </button>
           ))}
@@ -205,10 +215,12 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
 
       <div ref={scroller} className="selectable min-h-0 flex-1 overflow-auto">
         {files.map((file) => (
-          <FileDiff key={file.path} file={file} />
+          <FileDiff key={file.path} file={file} sessionId={session.id} commentable={!session.outcome} />
         ))}
         {changes.files.length === 0 && <Empty>The agent hasn't changed any files in this session yet.</Empty>}
       </div>
+
+      <CommentsBar session={session} />
 
       <LandDialog
         open={landing}
@@ -272,6 +284,16 @@ function LandDialog({
       description={`Squashes ${summary} into one commit on ${session.baseBranch}, then removes the worktree.`}
       width={520}
     >
+      {session.baseConflicts.length > 0 ? (
+        <p className="mb-3 rounded-ctl border border-line-strong bg-sunk px-3 py-2 text-[12.5px] leading-[1.5]">
+          {session.baseBranch} has moved on and conflicts with this session in {session.baseConflicts.join(", ")}. Landing will fail until the agent brings
+          it in.
+        </p>
+      ) : session.overlaps.some((o) => (o.conflicts?.length ?? 0) > 0) ? (
+        <p className="mb-3 rounded-ctl border border-line-strong bg-sunk px-3 py-2 text-[12.5px] leading-[1.5]">
+          Another open session changes the same lines. Landing this one first means that session's agent will have to resolve the conflict.
+        </p>
+      ) : null}
       <label className="text-[12px] font-medium text-ink2" htmlFor="land-message">
         Commit message
       </label>
@@ -308,8 +330,29 @@ function FilePath({ path }: { readonly path: string }) {
   );
 }
 
-const FileDiff = memo(function FileDiff({ file }: { readonly file: DiffFile }) {
+interface LineComments {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly commentable: boolean;
+  readonly comments: ReadonlyArray<ReviewComment>;
+  readonly writing: string | null;
+  readonly setWriting: (key: string | null) => void;
+}
+
+const FileDiff = memo(function FileDiff({
+  file,
+  sessionId,
+  commentable,
+}: {
+  readonly file: DiffFile;
+  readonly sessionId: string;
+  readonly commentable: boolean;
+}) {
   const [collapsed, setCollapsed] = useState(false);
+  const all = useComments(sessionId);
+  const comments = useMemo(() => all.filter((comment) => comment.path === file.path), [all, file.path]);
+  const [writing, setWriting] = useState<string | null>(null);
+  const context: LineComments = { sessionId, path: file.path, commentable, comments, writing, setWriting };
   const label = file.status === "added" ? "New" : file.status === "deleted" ? "Deleted" : file.status === "renamed" ? `From ${file.oldPath}` : "";
   return (
     <section data-file={file.path} className="border-b border-line">
@@ -319,6 +362,11 @@ const FileDiff = memo(function FileDiff({ file }: { readonly file: DiffFile }) {
       >
         <FilePath path={file.path} />
         {label && <span className="truncate text-[11.5px] text-ink3">{label}</span>}
+        {comments.length > 0 && (
+          <span className="ml-auto shrink-0 text-[11.5px] text-ink3">
+            {comments.length} {comments.length === 1 ? "comment" : "comments"}
+          </span>
+        )}
       </button>
       {!collapsed &&
         (file.binary ? (
@@ -327,7 +375,7 @@ const FileDiff = memo(function FileDiff({ file }: { readonly file: DiffFile }) {
           <table className="w-max min-w-full border-collapse font-mono text-[12px] leading-[1.6]">
             <tbody>
               {file.hunks.map((hunk, index) => (
-                <Hunk key={index} hunk={hunk} first={index === 0} />
+                <Hunk key={index} hunk={hunk} first={index === 0} comments={context} />
               ))}
             </tbody>
           </table>
@@ -336,7 +384,7 @@ const FileDiff = memo(function FileDiff({ file }: { readonly file: DiffFile }) {
   );
 });
 
-function Hunk({ hunk, first }: { readonly hunk: DiffFile["hunks"][number]; readonly first: boolean }) {
+function Hunk({ hunk, first, comments }: { readonly hunk: DiffFile["hunks"][number]; readonly first: boolean; readonly comments: LineComments }) {
   return (
     <>
       {(!first || hunk.header) && (
@@ -354,17 +402,53 @@ function Hunk({ hunk, first }: { readonly hunk: DiffFile["hunks"][number]; reado
             </td>
           </tr>
         ) : (
-          <tr key={index} className={line.type === "add" ? "bg-add" : line.type === "del" ? "bg-del" : ""}>
-            <td className="w-[1%] select-none whitespace-nowrap px-2 text-right align-top text-ink3/70">{line.oldNo ?? ""}</td>
-            <td className="w-[1%] select-none whitespace-nowrap pr-2 text-right align-top text-ink3/70">{line.newNo ?? ""}</td>
-            <td className="whitespace-pre pr-4 align-top">
-              <span className={cx("mr-1.5 select-none", line.type === "add" ? "text-ok" : line.type === "del" ? "text-bad" : "text-transparent")}>
-                {line.type === "add" ? "+" : line.type === "del" ? "−" : " "}
-              </span>
-              {line.text}
-            </td>
-          </tr>
+          <DiffRow key={index} line={line} comments={comments} />
         ),
+      )}
+    </>
+  );
+}
+
+function DiffRow({ line, comments }: { readonly line: DiffFile["hunks"][number]["lines"][number]; readonly comments: LineComments }) {
+  const anchor = lineAnchor(line);
+  const key = anchor ? `${anchor.side}:${anchor.line}` : null;
+  const notes = anchor ? comments.comments.filter((c) => c.side === anchor.side && c.line === anchor.line) : [];
+  const writing = key !== null && comments.writing === key;
+  return (
+    <>
+      <tr className={cx("group/line", line.type === "add" ? "bg-add" : line.type === "del" ? "bg-del" : "")}>
+        <td className="relative w-[1%] select-none whitespace-nowrap px-2 text-right align-top text-ink3/70">
+          {comments.commentable && key && <AddCommentButton onClick={() => comments.setWriting(key)} />}
+          {line.oldNo ?? ""}
+        </td>
+        <td className="w-[1%] select-none whitespace-nowrap pr-2 text-right align-top text-ink3/70">{line.newNo ?? ""}</td>
+        <td className="whitespace-pre pr-4 align-top">
+          <span className={cx("mr-1.5 select-none", line.type === "add" ? "text-ok" : line.type === "del" ? "text-bad" : "text-transparent")}>
+            {line.type === "add" ? "+" : line.type === "del" ? "−" : " "}
+          </span>
+          {line.text}
+        </td>
+      </tr>
+      {(notes.length > 0 || writing) && (
+        <tr>
+          {/* Sticks to the panel's left edge so long lines don't push comments out of view. */}
+          <td colSpan={3} className="p-0">
+            <div className="sticky left-0 max-w-[560px]">
+              {notes.map((comment) => (
+                <CommentNote key={comment.id} sessionId={comments.sessionId} comment={comment} />
+              ))}
+              {writing && anchor && (
+                <CommentEditor
+                  onCancel={() => comments.setWriting(null)}
+                  onSave={(text) => {
+                    setComments(comments.sessionId, (all) => [...all, newComment({ path: comments.path, ...anchor, quote: line.text, text })]);
+                    comments.setWriting(null);
+                  }}
+                />
+              )}
+            </div>
+          </td>
+        </tr>
       )}
     </>
   );

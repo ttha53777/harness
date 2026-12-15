@@ -20,7 +20,7 @@ import type {
   SessionView,
 } from "./api.ts";
 import { findOpenTargets, openIn } from "./apps.ts";
-import { changedFiles, deleteRefs, diffBase, diffPatch, gitVersion, landSquash, LandError, removeWorktree, snapshotTree } from "./git.ts";
+import { changedFiles, deleteRefs, diffBase, headCommit, diffPatch, gitVersion, landSquash, LandError, removeWorktree, snapshotTree } from "./git.ts";
 import { OverlapTracker } from "./overlaps.ts";
 import { SessionManager } from "./sessions.ts";
 import { Store, type SessionRow } from "./store.ts";
@@ -471,6 +471,7 @@ export class DaemonService {
     if (!row?.worktreePath || !row.baseCommit || row.outcome) return;
     const project = this.#store.project(row.projectId);
     try {
+      const head = await headCommit(row.worktreePath);
       const tree = await snapshotTree(row.worktreePath);
       const base = await diffBase({ worktree: row.worktreePath, baseCommit: row.baseCommit, baseBranch: row.baseBranch });
       const files = await changedFiles(row.worktreePath, base, tree);
@@ -484,7 +485,7 @@ export class DaemonService {
             baseCommit: row.baseCommit,
             baseBranch: row.baseBranch,
           },
-          tree,
+          { tree, head },
           files.map((file) => file.path),
         );
       }
@@ -559,9 +560,15 @@ export class DaemonService {
   async #openShell(params: Params<"terminal.open">): Promise<{ terminalId: string }> {
     const row = this.#open(params.sessionId);
     const env = Object.fromEntries(
-      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !entry[0].startsWith("ELECTRON_")),
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          entry[1] !== undefined && !/^(ELECTRON_|TERM_|ITERM_|WARP_|GHOSTTY_|KITTY_|VSCODE_|ALACRITTY_)/.test(entry[0]) && entry[0] !== "COLORTERM",
+      ),
     );
     env.PATH = await loginShellPath();
+    // Whatever terminal launched Harness isn't this one: its session restore and
+    // shell integration would misfire here.
+    Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Harness" });
     const shell = process.env.SHELL || "/bin/zsh";
     const terminalId = await this.#terminals.open({ file: shell, args: ["-l"], env, cwd: row.cwd }, { cols: params.cols, rows: params.rows });
     let shells = this.#shells.get(row.id);

@@ -76,6 +76,19 @@ describe("Phase 2 daemon features", () => {
     const after = await until(() => view(b.id), (s) => s.baseConflicts.length > 0, "b's base conflict");
     expect(after.baseConflicts).toEqual(["echo.txt"]);
     expect(after.overlaps).toEqual([]);
+
+    // The agent brings in main and keeps its own text: no file changes, only history.
+    const id = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+    await git(b.cwd, ["add", "-A"]);
+    await git(b.cwd, [...id, "commit", "-q", "-m", "second"]);
+    await git(b.cwd, [...id, "merge", "-q", "-X", "ours", "-m", "Merge main", "main"]);
+    await service.handle("sessions.send", { sessionId: b.id, text: "second" });
+    const merged = await until(() => view(b.id), (s) => s.status === "ready" && s.baseConflicts.length === 0, "the warning to clear");
+    // Its diff is measured from main as it is now: only its own change.
+    const changes = await service.handle("sessions.changes", { sessionId: b.id });
+    expect(changes.files.map((f) => f.path)).toEqual(["echo.txt"]);
+    expect(changes.patch).toMatch(/-first\n?[\s\S]*\+second/);
+    expect(merged.diff).toMatchObject({ files: 1 });
   });
 
   it("reverts a turn's files from its checkpoint and tells the agent next time", async () => {

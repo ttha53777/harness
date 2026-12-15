@@ -1,8 +1,8 @@
 import type { AgentView, SessionView } from "@harness/daemon";
-import { PanelRight } from "lucide-react";
+import { Copy, FolderOpen, PanelRight, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { loadTranscript, projectSessions, select, togglePanel, useStore } from "../lib/store.ts";
+import { attempt, loadTranscript, projectSessions, select, toast, toggleTerminal, togglePanel, useStore } from "../lib/store.ts";
 import { daemon } from "../lib/daemon.ts";
 import { openRepository, stopSession } from "./actions.ts";
 import { AgentList, AgentsDialog, LoginDialog } from "./Agents.tsx";
@@ -10,8 +10,9 @@ import { CommandBar } from "./CommandBar.tsx";
 import { NewSessionComposer, SessionComposer } from "./Composer.tsx";
 import { ContextPanel } from "./ContextPanel.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { closeShell, TerminalPanel } from "./Terminal.tsx";
 import { Transcript, useApprovalKeys } from "./Transcript.tsx";
-import { Button, cx, DiffCount, Hint, HintProvider, Kbd, STATUS_LABEL, StatusDot } from "./ui.tsx";
+import { Button, cx, DiffCount, Hint, HintProvider, IconButton, Kbd, Menu, MENU_ITEM, POPOVER, STATUS_LABEL, StatusDot } from "./ui.tsx";
 
 export function App() {
   const loaded = useStore((s) => s.loaded);
@@ -145,8 +146,18 @@ function SessionScreen({ sessionId }: { readonly sessionId: string }) {
   const session = useStore((s) => s.sessions[sessionId]);
   const transcript = useStore((s) => s.transcripts[sessionId]);
   const panelOpen = useStore((s) => s.panelOpen);
+  const terminalOpen = useStore((s) => s.terminalOpen[sessionId] ?? false);
   const [wide, setWide] = useState(false);
   useApprovalKeys(session, transcript);
+
+  // A landed or discarded session's worktree is gone, and its shell with it.
+  const outcome = session?.outcome;
+  useEffect(() => {
+    if (outcome) {
+      closeShell(sessionId);
+      toggleTerminal(sessionId, false);
+    }
+  }, [outcome, sessionId]);
 
   useEffect(() => {
     if (session && !transcript) void loadTranscript(sessionId);
@@ -159,10 +170,14 @@ function SessionScreen({ sessionId }: { readonly sessionId: string }) {
         togglePanel(true);
         setWide((value) => !value);
       }
+      if (event.key === "j" && event.metaKey && !useStore.getState().sessions[sessionId]?.outcome) {
+        event.preventDefault();
+        toggleTerminal(sessionId);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [sessionId]);
 
   // A session that finishes with changes opens straight on its review.
   const status = session?.status;
@@ -180,6 +195,7 @@ function SessionScreen({ sessionId }: { readonly sessionId: string }) {
         <SessionHeader session={session} />
         {transcript ? <Transcript session={session} data={transcript} /> : <div className="flex-1" />}
         <SessionComposer session={session} />
+        {terminalOpen && !session.outcome && <TerminalPanel session={session} />}
       </div>
       {panelOpen && <ContextPanel session={session} transcript={transcript} wide={wide} onWide={setWide} />}
     </>
@@ -235,6 +251,14 @@ function SessionHeader({ session }: { readonly session: SessionView }) {
         {session.outcome === "discarded" ? "Discarded" : STATUS_LABEL[session.status]}
         <span className="hidden @2xl:inline"> · {agent?.label ?? session.provider}</span>
       </span>
+      {!session.outcome && (
+        <>
+          <OpenInMenu session={session} />
+          <IconButton label="Terminal (⌘J)" className="no-drag" onClick={() => toggleTerminal(session.id)}>
+            <SquareTerminal size={15} strokeWidth={1.75} />
+          </IconButton>
+        </>
+      )}
       <Hint label={panelOpen ? "Hide changes (⌘\\)" : "Show changes (⌘\\)"}>
         <button
           onClick={() => togglePanel()}
@@ -248,6 +272,45 @@ function SessionHeader({ session }: { readonly session: SessionView }) {
         </button>
       </Hint>
     </header>
+  );
+}
+
+/** Opens the session's worktree in an editor, terminal app or Finder. */
+function OpenInMenu({ session }: { readonly session: SessionView }) {
+  const targets = useStore((s) => s.openTargets);
+  return (
+    <Menu.Root>
+      <Hint label="Open in…">
+        <Menu.Trigger
+          aria-label="Open in"
+          className="no-drag flex size-7 items-center justify-center rounded-ctl text-ink2 outline-none hover:bg-hover hover:text-ink data-[state=open]:bg-hover"
+        >
+          <FolderOpen size={15} strokeWidth={1.75} />
+        </Menu.Trigger>
+      </Hint>
+      <Menu.Portal>
+        <Menu.Content align="end" sideOffset={6} className={POPOVER}>
+          {targets.map((target) => (
+            <Menu.Item
+              key={target.id}
+              className={MENU_ITEM}
+              onSelect={() => void attempt(daemon.request("sessions.openIn", { sessionId: session.id, target: target.id }))}
+            >
+              <span className="w-4" />
+              Open in {target.label}
+            </Menu.Item>
+          ))}
+          <Menu.Separator className="my-1 h-px bg-line" />
+          <Menu.Item
+            className={MENU_ITEM}
+            onSelect={() => void navigator.clipboard.writeText(session.cwd).then(() => toast("Copied the worktree's path."))}
+          >
+            <Copy size={13} className="mt-[3px] w-4 text-ink3" />
+            Copy path
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -299,6 +362,7 @@ function useGlobalKeys() {
       }
       if (event.key === "Escape" && !event.defaultPrevented && selection?.kind === "session") {
         if (document.querySelector("[role=dialog]")) return;
+        if ((event.target as HTMLElement | null)?.closest(".xterm")) return;
         const session = sessions[selection.id];
         if (session?.status === "working") {
           event.preventDefault();

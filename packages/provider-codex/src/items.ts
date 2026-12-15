@@ -101,7 +101,7 @@ export function convertItem(item: ThreadItem, turnId: string, phase: "started" |
         ...base,
         kind: "command",
         status: status(item.status, phase),
-        command: item.command,
+        command: displayCommand(item.command),
         cwd: item.cwd,
         output: truncate(item.aggregatedOutput ?? ""),
         ...(item.exitCode === null ? {} : { exitCode: item.exitCode }),
@@ -186,4 +186,22 @@ export function failureFromTurnError(error: TurnError | null | undefined): Failu
   const name = errorInfoName(error.codexErrorInfo);
   const kind = ERROR_KINDS.find(([names]) => name !== undefined && names.includes(name))?.[1] ?? "provider";
   return { kind, message: error.message };
+}
+
+/**
+ * Codex runs every command through the user's shell, as `/bin/zsh -lc '…'`.
+ * People want to see the command itself, so the wrapper comes off when it is
+ * exactly one quoted argument; anything else is shown as it came.
+ */
+export function displayCommand(command: string): string {
+  const match = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z|da|k)?sh -l?c (['"])([\s\S]*)\1$/.exec(command.trim());
+  if (!match) return command;
+  const [, quote, body = ""] = match;
+  if (quote === "'") {
+    // Inside single quotes the only way to write a quote is '\'' .
+    const rest = body.replace(/'\\''/g, "");
+    return rest.includes("'") ? command : body.replace(/'\\''/g, "'");
+  }
+  if (/(^|[^\\])"/.test(body)) return command;
+  return body.replace(/\\(["\\$`])/g, "$1");
 }

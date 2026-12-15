@@ -128,6 +128,7 @@ const SessionRow = memo(function SessionRow({ session }: { readonly session: Ses
   return (
     <button
       onClick={() => select({ kind: "session", id: session.id })}
+      title={session.title}
       aria-current={selected ? "page" : undefined}
       className={cx(
         "flex h-[30px] w-full items-center gap-2.5 rounded-ctl px-2 text-left transition-colors duration-[120ms]",

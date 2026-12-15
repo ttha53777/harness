@@ -1,13 +1,13 @@
 import type { SessionView, TurnView } from "@harness/daemon";
 import type { AgentRequest, Decision, FileChange, PlanStep, TurnItem } from "@harness/protocol";
-import { AlertTriangle, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX } from "lucide-react";
+import { AlertTriangle, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, RotateCcw } from "lucide-react";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { daemon } from "../lib/daemon.ts";
-import { attempt, focusChange, toast, useLive, useStore, type Transcript as TranscriptData } from "../lib/store.ts";
-import { Button, cx, DiffCount, duration, Kbd, useNow } from "./ui.tsx";
+import { attempt, focusChange, loadTranscript, toast, useLive, useStore, type Transcript as TranscriptData } from "../lib/store.ts";
+import { Button, cx, Dialog, DiffCount, duration, Hint, Kbd, useNow } from "./ui.tsx";
 
 // ---------------------------------------------------------------------------
 // Grouping: a run of reads and searches collapses into one step.
@@ -87,7 +87,9 @@ const Stopped = createContext(false);
 
 export function relativize(text: string, cwd: string): string {
   if (!cwd) return text;
-  const roots = [cwd, cwd.startsWith("/private/") ? cwd.slice("/private".length) : `/private${cwd}`];
+  // macOS reaches /var and /tmp through /private, so paths come both ways. The
+  // longer form goes first, or "/var/…" would match inside "/private/var/…".
+  const roots = [cwd, cwd.startsWith("/private/") ? cwd.slice("/private".length) : `/private${cwd}`].sort((a, b) => b.length - a.length);
   let out = text;
   for (const root of roots) out = out.split(`${root}/`).join("").split(root).join(".");
   return out;
@@ -185,13 +187,33 @@ const Turn = memo(function Turn({
 }) {
   const blocks = useMemo(() => blocksFor(items, requests), [items, requests]);
   const all = items;
+  const prompt = items.find((item) => item.kind === "user-message" && !item.parentId);
+  const busy = session.status === "working" || session.status === "needs-you";
   return (
     <Stopped.Provider value={turn.status === "interrupted"}>
-    <section className={cx("[content-visibility:auto] [contain-intrinsic-size:auto_400px]", turn.ordinal > 1 && "mt-8")}>
+    <section
+      className={cx(
+        "[content-visibility:auto] [contain-intrinsic-size:auto_400px] transition-opacity",
+        turn.ordinal > 1 && "mt-8",
+        turn.reverted && "opacity-50",
+      )}
+    >
+      {turn.reverted && (
+        <div className="mb-2 flex items-center gap-1.5 text-[12px] text-ink3">
+          <RotateCcw size={12} /> Files reverted to before this message
+        </div>
+      )}
       <div className="flex flex-col gap-3">
         {blocks.map((block) =>
           block.kind === "item" ? (
-            <ItemView key={block.item.id} item={block.item} all={all} session={session} />
+            block.item === prompt && turn.revertible && !busy && !session.outcome ? (
+              <div key={block.item.id} className="group relative">
+                <ItemView item={block.item} all={all} session={session} />
+                <RevertButton session={session} turn={turn} />
+              </div>
+            ) : (
+              <ItemView key={block.item.id} item={block.item} all={all} session={session} />
+            )
           ) : block.kind === "explore" ? (
             <ExploreGroup key={block.id} items={block.items} />
           ) : (
@@ -204,6 +226,49 @@ const Turn = memo(function Turn({
     </Stopped.Provider>
   );
 });
+
+/** Puts the session's files back to how they were before this message. */
+function RevertButton({ session, turn }: { readonly session: SessionView; readonly turn: TurnView }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const revert = async () => {
+    setBusy(true);
+    const result = await attempt(daemon.request("sessions.revert", { sessionId: session.id, turnId: turn.id }));
+    setBusy(false);
+    if (!result) return;
+    setOpen(false);
+    await loadTranscript(session.id);
+    toast("Files reverted. The agent will be told with your next message.");
+  };
+  return (
+    <>
+      <Hint label="Revert files to before this message">
+        <button
+          onClick={() => setOpen(true)}
+          aria-label="Revert files to before this message"
+          className="absolute right-2 top-2 flex size-7 items-center justify-center rounded-ctl bg-sunk text-ink3 opacity-0 transition-opacity hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <RotateCcw size={14} />
+        </button>
+      </Hint>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Revert files to before this message?"
+        description="Every file in this session's worktree goes back to how it was before you sent it. Changes from this message on are lost; the conversation stays, and the agent is told with your next message."
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={() => void revert()}>
+            {busy ? "Reverting…" : "Revert files"}
+          </Button>
+        </div>
+      </Dialog>
+    </>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Items
@@ -777,6 +842,8 @@ export function useApprovalKeys(session: SessionView | undefined, data: Transcri
     if (!session || !pending || pending.kind !== "approval") return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      // Keys typed into a terminal belong to its shell, never to the agent's request.
+      if (target?.closest(".xterm")) return;
       const typing = target?.closest("textarea, input") as HTMLTextAreaElement | HTMLInputElement | null;
       if (typing && typing.value.trim() !== "") return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;

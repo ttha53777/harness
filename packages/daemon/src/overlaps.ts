@@ -20,6 +20,8 @@ export interface TrackedSession {
 interface Snapshot {
   readonly session: TrackedSession;
   readonly tree: string;
+  /** The commit the worktree sits on. A merge can move it without changing any file. */
+  readonly head: string;
   readonly files: ReadonlySet<string>;
   commit?: string;
 }
@@ -59,10 +61,10 @@ export class OverlapTracker {
   ) {}
 
   /** Records a session's current snapshot and changed files, then schedules a check of its repository. */
-  update(session: TrackedSession, tree: string, files: ReadonlyArray<string>): void {
+  update(session: TrackedSession, snapshot: { readonly tree: string; readonly head: string }, files: ReadonlyArray<string>): void {
     const before = this.#snapshots.get(session.id);
-    if (before && before.tree === tree) return;
-    this.#snapshots.set(session.id, { session, tree, files: new Set(files) });
+    if (before && before.tree === snapshot.tree && before.head === snapshot.head) return;
+    this.#snapshots.set(session.id, { session, tree: snapshot.tree, head: snapshot.head, files: new Set(files) });
     this.options.onChange(this.#projectSessions(session.projectId));
     this.schedule(session.projectId);
   }
@@ -125,7 +127,7 @@ export class OverlapTracker {
 
     for (const snapshot of snapshots) {
       try {
-        snapshot.commit ??= await snapshotCommit(snapshot.session.worktree, snapshot.tree);
+        snapshot.commit ??= await snapshotCommit(snapshot.session.worktree, snapshot.tree, snapshot.head);
       } catch {
         // The worktree is gone or mid-change; the next refresh tries again.
       }

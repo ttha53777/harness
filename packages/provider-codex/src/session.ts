@@ -32,7 +32,7 @@ import type { TurnError } from "./generated/v2/TurnError.ts";
 import type { TurnPlanStep } from "./generated/v2/TurnPlanStep.ts";
 import type { TurnStartResponse } from "./generated/v2/TurnStartResponse.ts";
 import type { UserInput } from "./generated/v2/UserInput.ts";
-import { codexPolicy, convertItem, failureFromTurnError, planSteps, type CodexPolicy } from "./items.ts";
+import { codexPolicy, convertItem, displayCommand, failureFromTurnError, planSteps, type CodexPolicy } from "./items.ts";
 import type { Notification, RpcConnection, ServerRequestMessage } from "./rpc.ts";
 
 export interface CodexSessionDeps {
@@ -397,7 +397,7 @@ export class CodexSession implements AgentSession {
             subject: "command",
             title: "Codex wants to run a command",
             itemId: p.itemId,
-            ...(p.command ? { command: p.command } : {}),
+            ...(p.command ? { command: displayCommand(p.command) } : {}),
             ...(p.cwd ? { cwd: p.cwd } : {}),
             ...(p.reason ? { reason: p.reason } : {}),
             options: APPROVAL_DECISIONS,
