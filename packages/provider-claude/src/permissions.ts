@@ -121,6 +121,7 @@ export function questionRequest(input: {
   readonly id: string;
   readonly turnId: string;
   readonly toolInput: Record<string, unknown>;
+  readonly itemId?: string;
 }): Extract<AgentRequest, { kind: "question" }> {
   const raw = Array.isArray(input.toolInput.questions) ? input.toolInput.questions : [];
   const questions: Question[] = raw.flatMap((entry, index): Question[] => {
@@ -149,7 +150,14 @@ export function questionRequest(input: {
       },
     ];
   });
-  return { id: input.id, kind: "question", turnId: input.turnId, status: "pending", questions };
+  return {
+    id: input.id,
+    kind: "question",
+    turnId: input.turnId,
+    status: "pending",
+    ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+    questions,
+  };
 }
 
 /** Claude reads answers keyed by question text; multi-select answers are comma-separated. */

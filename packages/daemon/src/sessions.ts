@@ -145,7 +145,10 @@ export class SessionManager {
     return new Promise((resolve) => this.#turnWaiters.set(turnId, resolve));
   }
 
+  /** Answers a pending request. An answer to one already settled is ignored: a second key press, say. */
   async respond(sessionId: string, requestId: string, answer: RequestAnswer): Promise<void> {
+    const known = this.store.requests(sessionId).find((request) => request.id === requestId);
+    if (known && known.status !== "pending") return;
     const live = this.#live.get(sessionId);
     if (!live) throw new Error("That session isn't running; its requests were cancelled.");
     await live.agent.respond(requestId, answer);

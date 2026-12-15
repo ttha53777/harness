@@ -212,6 +212,8 @@ export type AgentRequest =
       readonly kind: "question";
       readonly turnId: string;
       readonly status: RequestStatus;
+      /** The tool call that asked, when the agent has one. */
+      readonly itemId?: string;
       readonly questions: ReadonlyArray<Question>;
       readonly answers?: Readonly<Record<string, ReadonlyArray<string>>>;
     };

@@ -6,7 +6,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { daemon } from "../lib/daemon.ts";
-import { attempt, focusChange, useLive, useStore, type Transcript as TranscriptData } from "../lib/store.ts";
+import { attempt, focusChange, toast, useLive, useStore, type Transcript as TranscriptData } from "../lib/store.ts";
 import { Button, cx, DiffCount, duration, Kbd, useNow } from "./ui.tsx";
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ function blocksFor(items: TurnItem[], requests: AgentRequest[]): Block[] {
   const byItem = new Map<string, AgentRequest[]>();
   const loose: AgentRequest[] = [];
   for (const request of requests) {
-    const itemId = request.kind === "approval" ? request.itemId : undefined;
+    const itemId = request.itemId;
     if (itemId && items.some((item) => item.id === itemId)) byItem.set(itemId, [...(byItem.get(itemId) ?? []), request]);
     else loose.push(request);
   }
@@ -35,6 +35,12 @@ function blocksFor(items: TurnItem[], requests: AgentRequest[]): Block[] {
   for (const item of items) {
     if (item.parentId) continue; // Shown inside its subagent.
     const last = blocks.at(-1);
+    // A question's card stands in for the tool call that asked it.
+    const asks = item.kind === "tool-call" && item.tool === "AskUserQuestion";
+    if (asks) {
+      for (const request of byItem.get(item.id) ?? []) blocks.push({ kind: "request", request });
+      continue;
+    }
     if (isExplore(item)) {
       if (last?.kind === "explore") last.items.push(item);
       else blocks.push({ kind: "explore", id: item.id, items: [item] });
@@ -76,6 +82,8 @@ function exploreSummary(items: TurnItem[]): string {
 
 /** Paths inside the session's worktree read better relative to it. */
 const Cwd = createContext("");
+/** Whether the turn was stopped: a step cut off by that isn't a failure. */
+const Stopped = createContext(false);
 
 export function relativize(text: string, cwd: string): string {
   if (!cwd) return text;
@@ -178,6 +186,7 @@ const Turn = memo(function Turn({
   const blocks = useMemo(() => blocksFor(items, requests), [items, requests]);
   const all = items;
   return (
+    <Stopped.Provider value={turn.status === "interrupted"}>
     <section className={cx("[content-visibility:auto] [contain-intrinsic-size:auto_400px]", turn.ordinal > 1 && "mt-8")}>
       <div className="flex flex-col gap-3">
         {blocks.map((block) =>
@@ -192,6 +201,7 @@ const Turn = memo(function Turn({
       </div>
       <TurnFooter turn={turn} session={session} last={last} step={plan?.find((candidate) => candidate.status === "in-progress")?.text} />
     </section>
+    </Stopped.Provider>
   );
 });
 
@@ -335,6 +345,8 @@ function Reasoning({ item }: { readonly item: Extract<TurnItem, { kind: "reasoni
 }
 
 function StepIcon({ status }: { readonly status: TurnItem["status"] }) {
+  const stopped = useContext(Stopped);
+  if (status === "failed" && stopped) return <CircleSlash size={14} className="text-ink3" strokeWidth={2} />;
   if (status === "in-progress") return <Circle size={13} className="pulse text-run" strokeWidth={2.5} />;
   if (status === "failed") return <CircleX size={14} className="text-bad" strokeWidth={2} />;
   if (status === "declined") return <CircleSlash size={14} className="text-ink3" strokeWidth={2} />;
@@ -520,8 +532,16 @@ function ResolvedRequest({ request }: { readonly request: Extract<AgentRequest, 
   );
 }
 
+const answered = new Set<string>();
+
+/** Sends an answer once: a request stays on screen until the agent moves on, and keys repeat. */
 export function respond(sessionId: string, request: AgentRequest, answer: { decision: Decision; note?: string } | { answers: Record<string, string[]> }) {
-  void attempt(daemon.request("sessions.respond", { sessionId, requestId: request.id, answer }));
+  if (answered.has(request.id)) return;
+  answered.add(request.id);
+  daemon.request("sessions.respond", { sessionId, requestId: request.id, answer }).catch((error: Error) => {
+    answered.delete(request.id);
+    toast(error.message, "error");
+  });
 }
 
 function ApprovalCard({ request, session }: { readonly request: Extract<AgentRequest, { kind: "approval" }>; readonly session: SessionView }) {
@@ -623,7 +643,7 @@ function QuestionCard({ request, session }: { readonly request: Extract<AgentReq
     );
   const complete = request.questions.every((question) => (answers()[question.id] ?? []).length > 0);
   return (
-    <div className="rise rounded-pop border border-line-strong bg-raised p-4">
+    <div className="rise rounded-pop border border-line-strong bg-raised p-4" data-pending-question={request.id}>
       <div className="flex items-center gap-2 text-[13.5px] font-medium">
         <span className="size-2 rounded-full bg-ask" />
         {agentLabel(session.provider)} has {request.questions.length === 1 ? "a question" : "questions"}

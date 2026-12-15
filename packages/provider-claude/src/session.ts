@@ -211,7 +211,7 @@ export class ClaudeSession implements AgentSession {
     const id = randomUUID();
     const request =
       toolName === ASK_USER_QUESTION
-        ? questionRequest({ id, turnId, toolInput })
+        ? questionRequest({ id, turnId, toolInput, itemId: options.toolUseID })
         : approvalRequest({ id, turnId, toolName, toolInput, options });
 
     const answer = await new Promise<RequestAnswer | undefined>((resolve) => {
