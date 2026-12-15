@@ -1,11 +1,15 @@
 /**
  * Records a real Claude Code session as a replay fixture.
  *
- *   corepack pnpm tsx scripts/record-claude.ts <name> "<prompt>"
+ *   corepack pnpm tsx scripts/record-claude.ts <name> "<prompt>" [--decline | --interrupt]
  *
  * Runs in a fresh temporary folder with no settings files loaded, approves
- * every request (or declines it with --decline), and writes the raw SDK messages, scrubbed of local paths and
- * personal configuration, to packages/provider-claude/test/fixtures/<name>.jsonl.
+ * every request (or declines it with --decline, or presses Stop with
+ * --interrupt as soon as a command runs or a request is asked), and writes
+ * the raw SDK messages, scrubbed of local paths and personal configuration,
+ * to packages/provider-claude/test/fixtures/<name>.jsonl. Permission prompts
+ * and the Stop are saved as `{"harness": ...}` markers in order with the
+ * messages, so replays can drive a session exactly as recorded.
  * Uses the signed-in Claude Code account on this machine.
  */
 import { randomUUID } from "node:crypto";
@@ -28,8 +32,13 @@ const workspace = await realpath(await mkdtemp(join(tmpdir(), "harness-rec-")));
 await writeFile(join(workspace, "notes.md"), "# Notes\n\nShip the webhook retries.\n");
 await writeFile(join(workspace, "app.ts"), 'export const greeting = "hello";\n');
 
-const raw: SDKMessage[] = [];
-const provider = new ClaudeProvider({ settingSources: [], onSdkMessage: (m) => raw.push(m) });
+type Marker = { harness: "permission"; toolName: string; input: Record<string, unknown>; toolUseID: string } | { harness: "interrupt" };
+const raw: Array<SDKMessage | Marker> = [];
+const provider = new ClaudeProvider({
+  settingSources: [],
+  onSdkMessage: (m) => raw.push(m),
+  onPermission: (call) => raw.push({ harness: "permission", ...call }),
+});
 const status = await provider.status();
 if (status.install.kind !== "installed" || status.auth?.kind !== "signed-in") {
   console.error("Claude Code must be installed and signed in:", status.install.kind, status.auth?.kind);
@@ -50,6 +59,8 @@ const timeout = setTimeout(() => {
 }, 180_000);
 
 const decline = process.argv.includes("--decline");
+const interrupt = process.argv.includes("--interrupt");
+let stopped = false;
 const events$ = session.events[Symbol.asyncIterator]();
 await session.startTurn({ turnId, text: prompt });
 for (;;) {
@@ -57,12 +68,23 @@ for (;;) {
   if (next.done) break;
   const event = next.value;
   events.push(event);
-  if (event.type === "request.updated" && event.request.status === "pending") {
+  const running =
+    (event.type === "item.updated" && event.item.kind === "command" && event.item.status === "in-progress") ||
+    (event.type === "request.updated" && event.request.status === "pending");
+  if (interrupt && running && !stopped) {
+    stopped = true;
+    console.log("  stopping");
+    raw.push({ harness: "interrupt" });
+    await session.interrupt();
+  }
+  if (!interrupt && event.type === "request.updated" && event.request.status === "pending") {
     console.log(`  ${decline ? "declining" : "approving"}: ${event.request.kind === "approval" ? event.request.title : "questions"}`);
     await session.respond(
       event.request.id,
       event.request.kind === "approval"
-        ? { decision: decline ? "decline" : "accept" }
+        ? decline
+          ? { decision: "decline", note: "Not that one." }
+          : { decision: "accept" }
         : { answers: Object.fromEntries(event.request.questions.map((q) => [q.id, [q.options[0]?.label ?? ""]])) },
     );
   }
@@ -93,6 +115,14 @@ function scrubMessage(record: Record<string, unknown>): Record<string, unknown> 
   }
   if (record.type === "system" && record.subtype === "commands_changed" && Array.isArray(record.commands)) {
     return { ...record, commands: record.commands.filter((c) => (c as Record<string, unknown>).builtin === true) };
+  }
+  // Streamed tool input arrives in arbitrary chunks that can split a path, so
+  // scrubbing can't see it. Harness reads tool input from complete messages only.
+  if (record.type === "stream_event") {
+    const event = record.event as { type?: string; delta?: { type?: string } } | undefined;
+    if (event?.type === "content_block_delta" && event.delta?.type === "input_json_delta") {
+      return { ...record, event: { ...event, delta: { ...event.delta, partial_json: "" } } };
+    }
   }
   if (record.type === "rate_limit_event") {
     const info = (record.rate_limit_info ?? {}) as Record<string, unknown>;

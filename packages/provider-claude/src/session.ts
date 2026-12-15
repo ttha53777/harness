@@ -41,6 +41,8 @@ export interface ClaudeSessionDeps {
   readonly settingSources?: SettingSource[];
   /** Taps every raw SDK message, for recording fixtures. */
   readonly onSdkMessage?: (message: SDKMessage) => void;
+  /** Taps every permission prompt, in order with the messages, for recording fixtures. */
+  readonly onPermission?: (call: { toolName: string; input: Record<string, unknown>; toolUseID: string }) => void;
   /** Replaces the SDK's `query`, for tests. */
   readonly query?: typeof sdkQuery;
 }
@@ -201,6 +203,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   readonly #canUseTool: CanUseTool = async (toolName, toolInput, options) => {
+    this.deps.onPermission?.({ toolName, input: toolInput, toolUseID: options.toolUseID });
     const turnId = this.#mapper.turnId;
     if (turnId === undefined) {
       return { behavior: "deny", message: "No turn is running.", toolUseID: options.toolUseID };

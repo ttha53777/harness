@@ -10,7 +10,7 @@ import type {
 import type { SDKMessage, SettingSource } from "@anthropic-ai/claude-agent-sdk";
 
 import { ClaudeAuth } from "./auth.ts";
-import { ClaudeSession } from "./session.ts";
+import { ClaudeSession, type ClaudeSessionDeps } from "./session.ts";
 
 export { ClaudeAuth, parseAuthStatus } from "./auth.ts";
 export { ClaudeEventMapper } from "./mapper.ts";
@@ -29,6 +29,7 @@ export interface ClaudeProviderConfig {
   readonly subscriptionSignIn?: boolean;
   readonly settingSources?: SettingSource[];
   readonly onSdkMessage?: (message: SDKMessage) => void;
+  readonly onPermission?: ClaudeSessionDeps["onPermission"];
 }
 
 const KNOWN_LOCATIONS = [
@@ -92,6 +93,7 @@ export class ClaudeProvider implements AgentProvider {
       env: await this.#environment(),
       ...(this.config.settingSources === undefined ? {} : { settingSources: this.config.settingSources }),
       ...(this.config.onSdkMessage === undefined ? {} : { onSdkMessage: this.config.onSdkMessage }),
+      ...(this.config.onPermission === undefined ? {} : { onPermission: this.config.onPermission }),
     });
   }
 

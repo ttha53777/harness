@@ -10,7 +10,10 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "tsc -p tsconfig.json && vitest run"
+    "check": "tsc -p tsconfig.json && vitest run",
+    "exit-test": "tsx scripts/exit-test.ts",
+    "record:claude": "tsx scripts/record-claude.ts",
+    "record:codex": "tsx scripts/record-codex.ts"
   },
   "devDependencies": {
     "@harness/agent-host": "workspace:*",

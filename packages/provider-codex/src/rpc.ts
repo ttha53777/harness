@@ -53,6 +53,7 @@ export class RpcConnection {
   readonly #notificationListeners = new Set<(notification: Notification) => void>();
   readonly #stderr = new TextTail();
   #requestHandler: RequestHandler | undefined;
+  #tap: ((direction: "in" | "out", message: unknown) => void) | undefined;
   #nextId = 1;
   #closed: RpcClosedError | undefined;
   readonly closed: Promise<RpcClosedError>;
@@ -84,6 +85,11 @@ export class RpcConnection {
   onNotification(listener: (notification: Notification) => void): () => void {
     this.#notificationListeners.add(listener);
     return () => this.#notificationListeners.delete(listener);
+  }
+
+  /** Sees every frame in both directions, for recording fixtures. */
+  tap(listener: (direction: "in" | "out", message: unknown) => void): void {
+    this.#tap = listener;
   }
 
   /** Handles requests Codex sends to Harness, such as approvals. One handler. */
@@ -122,6 +128,7 @@ export class RpcConnection {
 
   #write(message: unknown): void {
     if (this.#closed || !this.child.stdin?.writable) return;
+    this.#tap?.("out", message);
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -133,6 +140,7 @@ export class RpcConnection {
     } catch {
       return; // Not protocol output.
     }
+    this.#tap?.("in", message);
     const hasId = typeof message.id === "string" || typeof message.id === "number";
     if (hasId && typeof message.method === "string") {
       void this.#answer(message as unknown as ServerRequestMessage);

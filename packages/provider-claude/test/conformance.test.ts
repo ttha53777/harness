@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { runScenario, SCENARIOS, type ScenarioName } from "@harness/agent-host";
-import type { CanUseTool } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 
 import type { ClaudeSession } from "../src/index.ts";
@@ -60,7 +63,45 @@ const SCRIPTS: Record<ScenarioName, Script> = {
   },
 };
 
-describe("Claude Code adapter: shared conformance suite", () => {
+/**
+ * Replays a real recorded session (scripts/record-claude.ts): SDK messages in
+ * order, with the recorded permission prompts put to the session at the same
+ * points and the recorded Stop awaited where the user pressed it.
+ */
+function recorded(name: string): Script {
+  const [, ...lines] = readFileSync(join(import.meta.dirname, "fixtures", `${name}.jsonl`), "utf8").trim().split("\n");
+  const frames = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  return async function* ({ options, nextPrompt, interrupted }) {
+    await nextPrompt();
+    for (const frame of frames) {
+      if (frame.harness === "permission") {
+        await askTool(options, frame.toolName as string, frame.input as Record<string, unknown>, frame.toolUseID as string);
+      } else if (frame.harness === "interrupt") {
+        while (!interrupted()) await new Promise((resolve) => setTimeout(resolve, 5));
+      } else {
+        yield frame as unknown as SDKMessage;
+      }
+    }
+    await nextPrompt();
+  };
+}
+
+const RECORDED: ReadonlyArray<[ScenarioName, string]> = [
+  ["approve-command", "write-approval"],
+  ["decline-command", "write-declined"],
+  ["interrupt", "command-interrupted"],
+];
+
+describe("Claude Code adapter: shared conformance suite on recorded sessions", () => {
+  for (const [scenario, fixture] of RECORDED) {
+    it(`${scenario} (${fixture})`, async () => {
+      const run = await runScenario(scenario, open(recorded(fixture)));
+      expect(run.problems).toEqual([]);
+    });
+  }
+});
+
+describe("Claude Code adapter: shared conformance suite on scripted sessions", () => {
   for (const scenario of Object.keys(SCENARIOS) as ScenarioName[]) {
     it(scenario, async () => {
       const session: ClaudeSession = open(SCRIPTS[scenario]);

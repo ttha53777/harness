@@ -17,7 +17,8 @@ function load(name: string): Fixture {
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  return { header, messages: lines };
+  // Permission and Stop markers drive live replays; the mapper sees only SDK messages.
+  return { header, messages: lines.filter((line: Record<string, unknown>) => !("harness" in line)) };
 }
 
 /** Replays recorded SDK messages through the mapper as the session would. */
