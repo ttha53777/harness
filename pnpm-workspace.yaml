@@ -1,11 +1,13 @@
 packages:
+  - apps/*
   - packages/*
 
 # pnpm 10 blocks install scripts unless listed here.
 onlyBuiltDependencies:
-  - better-sqlite3
   - "@openai/codex"
   - esbuild
+  - electron
+  - node-pty
 
 # The Agent SDK ships its own Claude Code binary for each platform. Harness
 # always runs the user's installed `claude`, and must not redistribute Claude

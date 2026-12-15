@@ -3,16 +3,10 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AsyncQueue } from "@harness/agent-host";
-import type {
-  AgentEvent,
-  AgentProvider,
-  AgentSession,
-  RequestAnswer,
-  SessionOptions,
-  UserTurn,
-} from "@harness/protocol";
+import type { AgentEvent } from "@harness/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
+
+import { EchoProvider } from "./echo-provider.ts";
 
 import {
   changesSince,
@@ -78,65 +72,6 @@ describe("worktrees and checkpoints", () => {
     expect(await git(repo, ["branch", "--list", "harness/fix-readme"])).toBe("");
   });
 });
-
-/** A provider that answers every turn with one message, and remembers how it was opened. */
-class EchoProvider implements AgentProvider {
-  readonly id = "echo";
-  readonly label = "Echo";
-  readonly opened: SessionOptions[] = [];
-  readonly auth = {
-    status: async () => ({ kind: "signed-in" as const, method: "none" }),
-    login: async () => {
-      throw new Error("no");
-    },
-    logout: async () => ({ kind: "signed-out" as const, methods: [] }),
-  };
-  async status() {
-    return { install: { kind: "installed" as const, path: "/bin/echo", version: "1.0.0" } };
-  }
-  async capabilities() {
-    return { resume: true, steer: false, rollback: false, fork: false, plan: false, images: false, modes: [], models: [] };
-  }
-  async open(options: SessionOptions): Promise<AgentSession> {
-    this.opened.push(options);
-    return new EchoSession(options.resume?.nativeId ?? `native-${this.opened.length}`, options.cwd);
-  }
-}
-
-class EchoSession implements AgentSession {
-  readonly events = new AsyncQueue<AgentEvent>();
-  #hold: ((answer: RequestAnswer) => void) | undefined;
-  constructor(
-    readonly nativeId: string,
-    private readonly cwd: string,
-  ) {
-    this.events.push({ type: "session.updated", status: "ready", nativeId });
-  }
-  async startTurn(turn: UserTurn): Promise<void> {
-    this.events.push({ type: "turn.started", turnId: turn.turnId });
-    this.events.push({ type: "item.updated", item: { id: `${turn.turnId}:p`, turnId: turn.turnId, kind: "user-message", status: "completed", text: turn.text } });
-    if (turn.text === "hold") {
-      this.events.push({
-        type: "request.updated",
-        request: { id: "r1", kind: "approval", turnId: turn.turnId, status: "pending", subject: "command", title: "Run", options: ["accept", "decline"] },
-      });
-      this.events.push({ type: "item.updated", item: { id: `${turn.turnId}:c`, turnId: turn.turnId, kind: "command", status: "in-progress", command: "make", output: "" } });
-      return; // Never ends: simulates the app quitting mid-turn.
-    }
-    await writeFile(join(this.cwd, "echo.txt"), turn.text);
-    this.events.push({ type: "output.delta", itemId: `${turn.turnId}:a`, chunk: "ok" });
-    this.events.push({ type: "item.updated", item: { id: `${turn.turnId}:a`, turnId: turn.turnId, kind: "agent-message", status: "completed", text: `echo ${turn.text}` } });
-    this.events.push({ type: "turn.ended", turnId: turn.turnId, status: "completed", reusable: true });
-  }
-  async interrupt(): Promise<void> {}
-  async respond(_id: string, answer: RequestAnswer): Promise<void> {
-    this.#hold?.(answer);
-  }
-  async close(): Promise<void> {
-    this.events.push({ type: "session.updated", status: "stopped" });
-    this.events.end();
-  }
-}
 
 describe("SessionManager", () => {
   let repo: string;

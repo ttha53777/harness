@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@10.18.3",
   "engines": {
-    "node": ">=20.19"
+    "node": ">=22.12"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -21,7 +21,7 @@
     "@harness/protocol": "workspace:*",
     "@harness/provider-claude": "workspace:*",
     "@harness/provider-codex": "workspace:*",
-    "@types/node": "^20.19.0",
+    "@types/node": "^22.19.0",
     "tsx": "4.23.16",
     "typescript": "7.0.2",
     "vitest": "4.1.12"

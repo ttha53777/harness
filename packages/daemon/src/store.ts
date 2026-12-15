@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 
 import type {
   AgentEvent,
@@ -34,8 +34,19 @@ export interface SessionRow {
   readonly policy: RuntimePolicy;
   readonly model: string | null;
   readonly status: SessionStatus;
+  /** The session's changes against its base commit, as of the last turn. */
+  readonly diff: DiffStat | null;
+  /** How the session ended: landed on its base branch, or thrown away. */
+  readonly outcome: "merged" | "discarded" | null;
+  readonly landedCommit: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface DiffStat {
+  readonly files: number;
+  readonly added: number;
+  readonly removed: number;
 }
 
 export interface TurnRow {
@@ -121,6 +132,11 @@ const MIGRATIONS: ReadonlyArray<string> = [
   );
   CREATE INDEX events_by_session ON events(session_id, seq);
   `,
+  `
+  ALTER TABLE sessions ADD COLUMN diff TEXT;
+  ALTER TABLE sessions ADD COLUMN outcome TEXT;
+  ALTER TABLE sessions ADD COLUMN landed_commit TEXT;
+  `,
 ];
 
 /** How many saved events to keep per session. Projections, not the log, are the source of truth. */
@@ -132,14 +148,12 @@ const EVENT_LOG_LIMIT = 5_000;
  * transaction. Live-only events (`output.delta`) are never saved.
  */
 export class Store {
-  readonly #db: Database.Database;
+  readonly #db: DatabaseSync;
   #seq = 0;
 
   constructor(path: string) {
-    this.#db = new Database(path);
-    this.#db.pragma("journal_mode = WAL");
-    this.#db.pragma("foreign_keys = ON");
-    this.#db.pragma("synchronous = NORMAL");
+    this.#db = new DatabaseSync(path);
+    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     this.#migrate();
     this.#seq = (this.#db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM items").get() as { seq: number }).seq;
   }
@@ -148,13 +162,25 @@ export class Store {
     this.#db.close();
   }
 
+  /** Runs `fn` in one transaction. Not reentrant: callers never nest it. */
+  #transaction(fn: () => void): void {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      fn();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   #migrate(): void {
-    const version = this.#db.pragma("user_version", { simple: true }) as number;
+    const version = (this.#db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
     for (let index = version; index < MIGRATIONS.length; index++) {
-      this.#db.transaction(() => {
+      this.#transaction(() => {
         this.#db.exec(MIGRATIONS[index] as string);
-        this.#db.pragma(`user_version = ${index + 1}`);
-      })();
+        this.#db.exec(`PRAGMA user_version = ${index + 1}`);
+      });
     }
   }
 
@@ -179,13 +205,32 @@ export class Store {
     return row && projectFromRow(row);
   }
 
+  /** Forgets a project and its sessions. Their worktrees must be removed first. */
+  removeProject(id: string): void {
+    this.#transaction(() => {
+      for (const table of ["events", "plans", "requests", "items", "turns"]) {
+        this.#db.prepare(`DELETE FROM ${table} WHERE session_id IN (SELECT id FROM sessions WHERE project_id = ?)`).run(id);
+      }
+      this.#db.prepare("DELETE FROM sessions WHERE project_id = ?").run(id);
+      this.#db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    });
+  }
+
   projects(): ProjectRow[] {
     return (this.#db.prepare("SELECT * FROM projects ORDER BY created_at").all() as Record<string, unknown>[]).map(projectFromRow);
   }
 
-  addSession(session: Omit<SessionRow, "createdAt" | "updatedAt" | "status">): SessionRow {
+  addSession(session: Omit<SessionRow, "createdAt" | "updatedAt" | "status" | "diff" | "outcome" | "landedCommit">): SessionRow {
     const now = Date.now();
-    const row: SessionRow = { ...session, status: "starting", createdAt: now, updatedAt: now };
+    const row: SessionRow = {
+      ...session,
+      status: "starting",
+      diff: null,
+      outcome: null,
+      landedCommit: null,
+      createdAt: now,
+      updatedAt: now,
+    };
     this.#db
       .prepare(
         `INSERT INTO sessions (id, project_id, provider, native_id, title, cwd, worktree_path, branch, base_commit,
@@ -224,17 +269,29 @@ export class Store {
     return (rows as Record<string, unknown>[]).map(sessionFromRow);
   }
 
-  updateSession(id: string, fields: Partial<Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model">>): void {
+  updateSession(
+    id: string,
+    fields: Partial<Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model" | "diff" | "outcome" | "landedCommit">>,
+  ): void {
     const sets: string[] = [];
     const values: unknown[] = [];
-    const columns: Record<string, string> = { nativeId: "native_id", status: "status", title: "title", policy: "policy", model: "model" };
+    const columns: Record<string, string> = {
+      nativeId: "native_id",
+      status: "status",
+      title: "title",
+      policy: "policy",
+      model: "model",
+      diff: "diff",
+      outcome: "outcome",
+      landedCommit: "landed_commit",
+    };
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
       sets.push(`${columns[key]} = ?`);
-      values.push(key === "policy" ? JSON.stringify(value) : value);
+      values.push(key === "policy" || key === "diff" ? (value === null ? null : JSON.stringify(value)) : value);
     }
     if (sets.length === 0) return;
-    this.#db.prepare(`UPDATE sessions SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...values, Date.now(), id);
+    this.#db.prepare(`UPDATE sessions SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...(values as Array<string | number | null>), Date.now(), id);
   }
 
   // ---------------------------------------------------------------------------
@@ -284,7 +341,7 @@ export class Store {
   apply(sessionId: string, event: AgentEvent): boolean {
     if (event.type === "output.delta") return false;
     const now = Date.now();
-    this.#db.transaction(() => {
+    this.#transaction(() => {
       switch (event.type) {
         case "session.updated":
           this.updateSession(sessionId, {
@@ -345,7 +402,7 @@ export class Store {
              SELECT seq FROM events WHERE session_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)`,
         )
         .run(sessionId, sessionId, EVENT_LOG_LIMIT);
-    })();
+    });
     return true;
   }
 
@@ -357,11 +414,13 @@ export class Store {
   settleAfterRestart(): number {
     const now = Date.now();
     let settled = 0;
-    this.#db.transaction(() => {
+    this.#transaction(() => {
       const failure = JSON.stringify({ kind: "process-exit", message: "Harness restarted while this turn was running." });
-      settled = this.#db
-        .prepare("UPDATE turns SET status = 'interrupted', ended_at = ?, failure = ? WHERE status = 'running'")
-        .run(now, failure).changes;
+      settled = Number(
+        this.#db
+          .prepare("UPDATE turns SET status = 'interrupted', ended_at = ?, failure = ? WHERE status = 'running'")
+          .run(now, failure).changes,
+      );
       for (const row of this.#db.prepare("SELECT id, body FROM requests WHERE status = 'pending'").all() as Array<{ id: string; body: string }>) {
         const body = { ...(JSON.parse(row.body) as AgentRequest), status: "cancelled" };
         this.#db.prepare("UPDATE requests SET status = 'cancelled', body = ? WHERE id = ?").run(JSON.stringify(body), row.id);
@@ -380,7 +439,7 @@ export class Store {
       this.#db
         .prepare("UPDATE sessions SET status = 'stopped', updated_at = ? WHERE status NOT IN ('stopped', 'error')")
         .run(now);
-    })();
+    });
     return settled;
   }
 }
@@ -410,6 +469,9 @@ function sessionFromRow(row: Record<string, unknown>): SessionRow {
     policy: JSON.parse(row.policy as string) as RuntimePolicy,
     model: (row.model as string | null) ?? null,
     status: row.status as SessionStatus,
+    diff: row.diff ? (JSON.parse(row.diff as string) as DiffStat) : null,
+    outcome: (row.outcome as SessionRow["outcome"]) ?? null,
+    landedCommit: (row.landed_commit as string | null) ?? null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };

@@ -211,3 +211,116 @@ export async function runSetup(input: {
   });
   return { ok: result.code === 0, output: `${result.stdout}${result.stderr}` };
 }
+
+export class LandError extends Error {
+  constructor(
+    readonly reason: "conflict" | "dirty-checkout" | "no-changes" | "no-identity" | "base-moved",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** The worktree (if any) that has `branch` checked out. */
+async function checkoutOf(repo: string, branch: string): Promise<string | undefined> {
+  const list = await git(repo, ["worktree", "list", "--porcelain"]);
+  let path: string | undefined;
+  for (const line of list.split("\n")) {
+    if (line.startsWith("worktree ")) path = line.slice("worktree ".length);
+    if (line === `branch refs/heads/${branch}`) return path;
+  }
+  return undefined;
+}
+
+/**
+ * Lands a session as one commit on its base branch. The session's changes,
+ * untracked files included, are committed on the session branch, merged with
+ * the base branch's current tip without touching any checkout, and squashed
+ * into a single commit. If the base branch is checked out, that checkout is
+ * fast-forwarded; git refuses (and nothing changes) if it has local edits to
+ * the same files.
+ */
+export async function landSquash(input: {
+  readonly repo: string;
+  readonly worktree: string;
+  readonly baseBranch: string;
+  readonly message: string;
+}): Promise<string> {
+  // 1. Commit everything on the session branch.
+  if ((await git(input.worktree, ["status", "--porcelain"])).trim() !== "") {
+    await git(input.worktree, ["add", "-A"]);
+    try {
+      await git(input.worktree, ["commit", "--quiet", "--no-verify", "-m", input.message]);
+    } catch (error) {
+      if (error instanceof GitError && /user\.(name|email)|identity/i.test(error.stderr)) {
+        throw new LandError("no-identity", "Git doesn't know who you are. Set user.name and user.email, then land again.");
+      }
+      throw error;
+    }
+  }
+  const head = (await git(input.worktree, ["rev-parse", "HEAD"])).trim();
+  const base = (await git(input.repo, ["rev-parse", `refs/heads/${input.baseBranch}`])).trim();
+  if ((await git(input.repo, ["rev-list", "--count", `${base}..${head}`])).trim() === "0") {
+    throw new LandError("no-changes", "This session has no changes to land.");
+  }
+
+  // 2. Merge with the base tip in memory.
+  let tree: string;
+  try {
+    tree = (await git(input.repo, ["merge-tree", "--write-tree", "--no-messages", base, head])).trim().split("\n")[0]!;
+  } catch (error) {
+    if (error instanceof GitError) {
+      throw new LandError("conflict", `These changes conflict with ${input.baseBranch}. Ask the agent to rebase onto it, then land again.`);
+    }
+    throw error;
+  }
+  let commit: string;
+  try {
+    commit = (await git(input.repo, ["commit-tree", tree, "-p", base, "-F", "-"], { input: `${input.message}\n` })).trim();
+  } catch (error) {
+    if (error instanceof GitError && /user\.(name|email)|identity/i.test(error.stderr)) {
+      throw new LandError("no-identity", "Git doesn't know who you are. Set user.name and user.email, then land again.");
+    }
+    throw error;
+  }
+
+  // 3. Move the base branch.
+  const checkout = await checkoutOf(input.repo, input.baseBranch);
+  if (checkout) {
+    try {
+      await git(checkout, ["merge", "--ff-only", "--quiet", commit]);
+    } catch (error) {
+      if (error instanceof GitError) {
+        throw new LandError(
+          "dirty-checkout",
+          `Your ${input.baseBranch} checkout has uncommitted changes to the same files. Commit or stash them, then land again.`,
+        );
+      }
+      throw error;
+    }
+  } else {
+    try {
+      await git(input.repo, ["update-ref", `refs/heads/${input.baseBranch}`, commit, base]);
+    } catch (error) {
+      if (error instanceof GitError) throw new LandError("base-moved", `${input.baseBranch} moved while landing. Land again.`);
+      throw error;
+    }
+  }
+  return commit;
+}
+
+/** Deletes every ref under `prefix`, such as a session's checkpoints. */
+export async function deleteRefs(repo: string, prefix: string): Promise<void> {
+  const refs = (await git(repo, ["for-each-ref", "--format=%(refname)", prefix])).split("\n").filter(Boolean);
+  if (refs.length === 0) return;
+  await git(repo, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}\n`).join("") });
+}
+
+/** The installed git's version, or undefined when git can't be run. */
+export async function gitVersion(): Promise<string | undefined> {
+  try {
+    return (await git(process.cwd(), ["--version"])).match(/(\d+\.\d+(\.\d+)?)/)?.[1];
+  } catch {
+    return undefined;
+  }
+}
