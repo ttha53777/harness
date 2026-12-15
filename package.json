@@ -10,9 +10,14 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm test"
+    "check": "tsc -p tsconfig.json && vitest run"
   },
   "devDependencies": {
+    "@harness/agent-host": "workspace:*",
+    "@harness/daemon": "workspace:*",
+    "@harness/protocol": "workspace:*",
+    "@harness/provider-claude": "workspace:*",
+    "@harness/provider-codex": "workspace:*",
     "@types/node": "^20.19.0",
     "tsx": "4.23.16",
     "typescript": "7.0.2",
