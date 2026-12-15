@@ -14,6 +14,7 @@ import type {
   TurnItem,
   UserTurn,
 } from "@harness/protocol";
+import { turnInput } from "@harness/protocol";
 
 import { startAppServer, type AppServer, type AppServerOptions } from "./app-server.ts";
 import type { CommandExecutionRequestApprovalParams } from "./generated/v2/CommandExecutionRequestApprovalParams.ts";
@@ -153,7 +154,7 @@ export class CodexSession implements AgentSession {
     try {
       const response = await this.#rpc.request<"turn/start", TurnStartResponse>(
         "turn/start",
-        { threadId: this.#threadId, input: textInput(turn.text), approvalPolicy: this.#policy.approvalPolicy },
+        { threadId: this.#threadId, input: textInput(turnInput(turn)), approvalPolicy: this.#policy.approvalPolicy },
         { timeoutMs: 60_000 },
       );
       active.bind(response.turn.id);

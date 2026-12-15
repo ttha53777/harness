@@ -297,6 +297,16 @@ export interface SessionOptions {
 export interface UserTurn {
   readonly turnId: string;
   readonly text: string;
+  /**
+   * Context from Harness that the agent reads before the text, such as that the
+   * user reverted its files. Sent to the agent, not shown as the user's words.
+   */
+  readonly note?: string;
+}
+
+/** What the agent receives for a turn: the note, if any, then the user's text. */
+export function turnInput(turn: UserTurn): string {
+  return turn.note ? `<harness-note>\n${turn.note}\n</harness-note>\n\n${turn.text}` : turn.text;
 }
 
 export interface AgentSession {

@@ -6,6 +6,7 @@ import { useShallow } from "zustand/react/shallow";
 import { daemon } from "../lib/daemon.ts";
 import { agentReady, attempt, projectSessions, select, setTheme, toast, useStore, type Theme } from "../lib/store.ts";
 import { openRepository } from "./actions.ts";
+import { ConflictMark } from "./Overlaps.tsx";
 import { ago, cx, DiffCount, duration, IconButton, Kbd, Menu, MENU_ITEM, POPOVER, StatusDot, useNow } from "./ui.tsx";
 
 export function Sidebar({ onAgents }: { readonly onAgents: () => void }) {
@@ -135,6 +136,7 @@ const SessionRow = memo(function SessionRow({ session }: { readonly session: Ses
     >
       <StatusDot status={session.status} />
       <span className={cx("min-w-0 flex-1 truncate text-[13px]", session.status === "landed" && "text-ink3")}>{session.title}</span>
+      <ConflictMark session={session} />
       <span className="shrink-0 text-[11.5px] text-ink3 tabular">
         {session.status === "working" && session.turnStartedAt ? (
           duration(now - session.turnStartedAt)

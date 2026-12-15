@@ -1,6 +1,7 @@
 import type {
   AgentView,
   AppState,
+  OpenTarget,
   DaemonEvent,
   ProjectView,
   SessionDetail,
@@ -21,6 +22,18 @@ export interface Transcript {
   readonly items: TurnItem[];
   readonly requests: Record<string, AgentRequest>;
   readonly plans: Record<string, ReadonlyArray<PlanStep>>;
+}
+
+/** A note on one line of a session's diff, waiting to be sent to its agent. */
+export interface ReviewComment {
+  readonly id: string;
+  readonly path: string;
+  /** The line's number on its side: the new file for added and unchanged lines, the old file for removed ones. */
+  readonly line: number;
+  readonly side: "new" | "old";
+  /** The line's text, so the agent knows which line even if numbers shift. */
+  readonly quote: string;
+  readonly text: string;
 }
 
 export interface Toast {
@@ -50,6 +63,11 @@ interface State {
   readonly changesVersion: Record<string, number>;
   readonly toasts: Toast[];
   readonly loginResults: Record<string, AuthState>;
+  readonly openTargets: OpenTarget[];
+  /** Review comments by session, kept until sent. */
+  readonly comments: Record<string, ReviewComment[]>;
+  /** Whether each session's terminal panel is showing. */
+  readonly terminalOpen: Record<string, boolean>;
 }
 
 const saved = <T,>(key: string, fallback: T): T => {
@@ -81,6 +99,9 @@ export const useStore = create<State>(() => ({
   changesVersion: {},
   toasts: [],
   loginResults: {},
+  openTargets: [],
+  comments: saved<Record<string, ReviewComment[]>>("comments", {}),
+  terminalOpen: {},
 }));
 
 /** Streamed text per item, kept apart so a delta re-renders only the item it belongs to. */
@@ -140,6 +161,19 @@ export function focusChange(path: string | null): void {
   persist("panelOpen", true);
 }
 
+export function setComments(sessionId: string, update: (comments: ReviewComment[]) => ReviewComment[]): void {
+  const next = update(get().comments[sessionId] ?? []);
+  const comments = { ...get().comments };
+  if (next.length > 0) comments[sessionId] = next;
+  else delete comments[sessionId];
+  set({ comments });
+  persist("comments", comments);
+}
+
+export function toggleTerminal(sessionId: string, open?: boolean): void {
+  set((s) => ({ terminalOpen: { ...s.terminalOpen, [sessionId]: open ?? !s.terminalOpen[sessionId] } }));
+}
+
 export function setDefaults(defaults: { mode?: RuntimeMode; agent?: string }): void {
   if (defaults.mode) {
     set({ defaultMode: defaults.mode });
@@ -173,7 +207,7 @@ async function loadState(): Promise<void> {
   const state = await daemon.request("app.state");
   const sessions: Record<string, SessionView> = {};
   for (const session of state.sessions) sessions[session.id] = session;
-  set({ connected: true, loaded: true, git: state.git, agents: state.agents, projects: state.projects, sessions });
+  set({ connected: true, loaded: true, git: state.git, agents: state.agents, projects: state.projects, sessions, openTargets: state.openTargets });
   const { selection } = get();
   if (selection?.kind === "session") {
     if (sessions[selection.id]) void loadTranscript(selection.id);
@@ -205,7 +239,17 @@ function applyAgentEvent(sessionId: string, event: AgentEvent): void {
               ...t,
               turns: [
                 ...t.turns,
-                { id: event.turnId, ordinal: t.turns.length + 1, status: "running", startedAt: Date.now(), endedAt: null, failure: null, usage: null },
+                {
+                  id: event.turnId,
+                  ordinal: t.turns.length + 1,
+                  status: "running",
+                  startedAt: Date.now(),
+                  endedAt: null,
+                  failure: null,
+                  usage: null,
+                  reverted: false,
+                  revertible: true,
+                },
               ],
             },
       );

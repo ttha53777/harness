@@ -39,6 +39,8 @@ export interface SessionRow {
   /** How the session ended: landed on its base branch, or thrown away. */
   readonly outcome: "merged" | "discarded" | null;
   readonly landedCommit: string | null;
+  /** Context for the agent with the next message, such as that its files were reverted. */
+  readonly pendingNote: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -59,6 +61,8 @@ export interface TurnRow {
   readonly failure: Failure | null;
   readonly checkpoint: string | null;
   readonly usage: Usage | null;
+  /** The user reverted the files to before this turn (or an earlier one). */
+  readonly reverted: boolean;
 }
 
 const MIGRATIONS: ReadonlyArray<string> = [
@@ -136,6 +140,10 @@ const MIGRATIONS: ReadonlyArray<string> = [
   ALTER TABLE sessions ADD COLUMN diff TEXT;
   ALTER TABLE sessions ADD COLUMN outcome TEXT;
   ALTER TABLE sessions ADD COLUMN landed_commit TEXT;
+  `,
+  `
+  ALTER TABLE turns ADD COLUMN reverted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN pending_note TEXT;
   `,
 ];
 
@@ -220,7 +228,9 @@ export class Store {
     return (this.#db.prepare("SELECT * FROM projects ORDER BY created_at").all() as Record<string, unknown>[]).map(projectFromRow);
   }
 
-  addSession(session: Omit<SessionRow, "createdAt" | "updatedAt" | "status" | "diff" | "outcome" | "landedCommit">): SessionRow {
+  addSession(
+    session: Omit<SessionRow, "createdAt" | "updatedAt" | "status" | "diff" | "outcome" | "landedCommit" | "pendingNote">,
+  ): SessionRow {
     const now = Date.now();
     const row: SessionRow = {
       ...session,
@@ -228,6 +238,7 @@ export class Store {
       diff: null,
       outcome: null,
       landedCommit: null,
+      pendingNote: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -271,7 +282,9 @@ export class Store {
 
   updateSession(
     id: string,
-    fields: Partial<Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model" | "diff" | "outcome" | "landedCommit">>,
+    fields: Partial<
+      Pick<SessionRow, "nativeId" | "status" | "title" | "policy" | "model" | "diff" | "outcome" | "landedCommit" | "pendingNote">
+    >,
   ): void {
     const sets: string[] = [];
     const values: unknown[] = [];
@@ -284,6 +297,7 @@ export class Store {
       diff: "diff",
       outcome: "outcome",
       landedCommit: "landed_commit",
+      pendingNote: "pending_note",
     };
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
@@ -322,6 +336,11 @@ export class Store {
       | { steps: string }
       | undefined;
     return row && (JSON.parse(row.steps) as PlanStep[]);
+  }
+
+  /** Marks a session's turns from `ordinal` on as reverted. */
+  markReverted(sessionId: string, fromOrdinal: number): void {
+    this.#db.prepare("UPDATE turns SET reverted = 1 WHERE session_id = ? AND ordinal >= ?").run(sessionId, fromOrdinal);
   }
 
   setCheckpoint(turnId: string, checkpoint: string): void {
@@ -472,6 +491,7 @@ function sessionFromRow(row: Record<string, unknown>): SessionRow {
     diff: row.diff ? (JSON.parse(row.diff as string) as DiffStat) : null,
     outcome: (row.outcome as SessionRow["outcome"]) ?? null,
     landedCommit: (row.landed_commit as string | null) ?? null,
+    pendingNote: (row.pending_note as string | null) ?? null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };
@@ -488,5 +508,6 @@ function turnFromRow(row: Record<string, unknown>): TurnRow {
     failure: row.failure ? (JSON.parse(row.failure as string) as Failure) : null,
     checkpoint: (row.checkpoint as string | null) ?? null,
     usage: row.usage ? (JSON.parse(row.usage as string) as Usage) : null,
+    reverted: row.reverted === 1,
   };
 }

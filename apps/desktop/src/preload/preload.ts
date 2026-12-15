@@ -13,6 +13,14 @@ const bridge = {
   openDirectory: (): Promise<string | null> => ipcRenderer.invoke("dialog:openDirectory"),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("shell:openExternal", url),
   setTheme: (theme: "system" | "light" | "dark"): Promise<void> => ipcRenderer.invoke("theme:set", theme),
+  /** Called when a notification asks to show a session. */
+  onSelectSession: (callback: (sessionId: string) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, sessionId: unknown) => {
+      if (typeof sessionId === "string") callback(sessionId);
+    };
+    ipcRenderer.on("app:select-session", listener);
+    return () => ipcRenderer.removeListener("app:select-session", listener);
+  },
   platform: process.platform,
 };
 

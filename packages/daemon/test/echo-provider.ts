@@ -37,7 +37,10 @@ export class EchoSession implements AgentSession {
   ) {
     this.events.push({ type: "session.updated", status: "ready", nativeId });
   }
+  /** Notes Harness sent along with turns, oldest first. */
+  static readonly notes: string[] = [];
   async startTurn(turn: UserTurn): Promise<void> {
+    if (turn.note) EchoSession.notes.push(turn.note);
     this.events.push({ type: "turn.started", turnId: turn.turnId });
     this.events.push({ type: "item.updated", item: { id: `${turn.turnId}:p`, turnId: turn.turnId, kind: "user-message", status: "completed", text: turn.text } });
     if (turn.text === "hold") {

@@ -11,6 +11,7 @@ import type {
   SessionOptions,
   UserTurn,
 } from "@harness/protocol";
+import { turnInput } from "@harness/protocol";
 import {
   query as sdkQuery,
   type CanUseTool,
@@ -120,7 +121,7 @@ export class ClaudeSession implements AgentSession {
       type: "item.updated",
       item: { id: `${turn.turnId}:prompt`, turnId: turn.turnId, kind: "user-message", status: "completed", text: turn.text },
     });
-    this.#prompts.push(userMessage(turn.text));
+    this.#prompts.push(userMessage(turnInput(turn)));
   }
 
   async steer(text: string): Promise<void> {

@@ -124,6 +124,67 @@ export async function snapshotTree(worktree: string): Promise<string> {
   }
 }
 
+const HARNESS_IDENTITY = {
+  GIT_AUTHOR_NAME: "Harness",
+  GIT_AUTHOR_EMAIL: "harness@localhost",
+  GIT_COMMITTER_NAME: "Harness",
+  GIT_COMMITTER_EMAIL: "harness@localhost",
+};
+
+/**
+ * A commit object holding `tree` on top of the worktree's HEAD, for git
+ * commands that need commits (such as merge-tree). No ref points at it and
+ * nothing in the worktree changes; git cleans it up in time.
+ */
+export async function snapshotCommit(worktree: string, tree: string): Promise<string> {
+  const head = (await git(worktree, ["rev-parse", "HEAD"])).trim();
+  return (await git(worktree, ["commit-tree", tree, "-p", head, "-m", "Harness snapshot"], { env: HARNESS_IDENTITY })).trim();
+}
+
+/**
+ * Merges two commits in memory, the way landing does, and reports the files
+ * that would conflict. Nothing on disk or in any branch changes.
+ */
+export async function mergeConflicts(repo: string, ours: string, theirs: string): Promise<string[]> {
+  const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs];
+  const result = await runCommand("git", args, {
+    cwd: repo,
+    env: { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: "0" },
+    timeoutMs: 120_000,
+  });
+  if (result.code === 0) return [];
+  if (result.code !== 1) throw new GitError(args, result.stderr || result.stdout);
+  // The first line is the merged tree; the rest name the conflicted files.
+  return [...new Set(result.stdout.split("\n").slice(1).filter(Boolean))];
+}
+
+/** The commit a branch points at, or undefined if it doesn't exist. */
+export async function branchTip(repo: string, branch: string): Promise<string | undefined> {
+  try {
+    return (await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the session's changes are measured against: where its branch and the
+ * base branch last met. That's where it started, until its agent merges in a
+ * newer base; then only the session's own work shows.
+ */
+export async function diffBase(input: {
+  readonly worktree: string;
+  readonly baseCommit: string;
+  readonly baseBranch: string | null;
+}): Promise<string> {
+  if (!input.baseBranch) return input.baseCommit;
+  try {
+    return (await git(input.worktree, ["merge-base", "HEAD", `refs/heads/${input.baseBranch}`])).trim() || input.baseCommit;
+  } catch {
+    return input.baseCommit;
+  }
+}
+
 /**
  * Saves a checkpoint of the worktree to a hidden ref. It never adds a commit
  * to the session's branch.
@@ -136,14 +197,7 @@ export async function createCheckpoint(input: {
   const tree = await snapshotTree(input.worktree);
   const head = (await git(input.worktree, ["rev-parse", "HEAD"])).trim();
   const commit = (
-    await git(input.worktree, ["commit-tree", tree, "-p", head, "-m", input.message], {
-      env: {
-        GIT_AUTHOR_NAME: "Harness",
-        GIT_AUTHOR_EMAIL: "harness@localhost",
-        GIT_COMMITTER_NAME: "Harness",
-        GIT_COMMITTER_EMAIL: "harness@localhost",
-      },
-    })
+    await git(input.worktree, ["commit-tree", tree, "-p", head, "-m", input.message], { env: HARNESS_IDENTITY })
   ).trim();
   await git(input.worktree, ["update-ref", input.ref, commit]);
   return commit;
@@ -173,7 +227,12 @@ export async function changesSince(input: { readonly worktree: string; readonly 
   readonly patch: string;
 }> {
   const tree = await snapshotTree(input.worktree);
-  const numstat = await git(input.worktree, ["diff", "--numstat", "-z", "--no-renames", input.baseCommit, tree]);
+  return { files: await changedFiles(input.worktree, input.baseCommit, tree), patch: await diffPatch(input.worktree, input.baseCommit, tree) };
+}
+
+/** Files that differ between a commit and a tree, with line counts. */
+export async function changedFiles(worktree: string, base: string, tree: string): Promise<FileStat[]> {
+  const numstat = await git(worktree, ["diff", "--numstat", "-z", "--no-renames", base, tree]);
   const files: FileStat[] = [];
   for (const entry of numstat.split("\0")) {
     const match = entry.match(/^(\d+|-)\t(\d+|-)\t(.+)$/s);
@@ -186,8 +245,11 @@ export async function changesSince(input: { readonly worktree: string; readonly 
       binary: added === "-",
     });
   }
-  const patch = await git(input.worktree, ["diff", "--no-color", "--no-renames", input.baseCommit, tree]);
-  return { files, patch };
+  return files;
+}
+
+export async function diffPatch(worktree: string, base: string, tree: string): Promise<string> {
+  return git(worktree, ["diff", "--no-color", "--no-renames", base, tree]);
 }
 
 /** Runs a project's setup command in a new worktree (installing dependencies, copying env files). */

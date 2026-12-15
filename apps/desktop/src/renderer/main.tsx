@@ -6,10 +6,11 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./components/App.tsx";
 import { daemon } from "./lib/daemon.ts";
-import { bootstrap } from "./lib/store.ts";
+import { bootstrap, select } from "./lib/store.ts";
 
 bootstrap();
 daemon.connect();
+window.harness.onSelectSession((id) => select({ kind: "session", id }));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

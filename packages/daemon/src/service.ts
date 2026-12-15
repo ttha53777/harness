@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { loginShellPath } from "@harness/agent-host";
 import type { AgentEvent, AgentProvider, RuntimeMode } from "@harness/protocol";
 import { z } from "zod";
 
@@ -18,7 +19,9 @@ import type {
   SessionDetail,
   SessionView,
 } from "./api.ts";
-import { changesSince, deleteRefs, gitVersion, landSquash, LandError, removeWorktree } from "./git.ts";
+import { findOpenTargets, openIn } from "./apps.ts";
+import { changedFiles, deleteRefs, diffBase, diffPatch, gitVersion, landSquash, LandError, removeWorktree, snapshotTree } from "./git.ts";
+import { OverlapTracker } from "./overlaps.ts";
 import { SessionManager } from "./sessions.ts";
 import { Store, type SessionRow } from "./store.ts";
 import { Terminals } from "./terminals.ts";
@@ -48,6 +51,7 @@ const SCHEMAS: { [M in Method]: z.ZodType<Params<M>> } = {
   "terminal.write": z.object({ id, data: z.string().max(64 * 1024) }),
   "terminal.resize": z.object({ id, cols: z.number().int().min(1).max(500), rows: z.number().int().min(1).max(300) }),
   "terminal.close": z.object({ id }),
+  "terminal.open": z.object({ sessionId: id, cols: z.number().int().min(10).max(500), rows: z.number().int().min(4).max(300) }),
   "projects.add": z.object({ path: z.string().min(1).max(4096) }),
   "projects.remove": z.object({ projectId: id }),
   "sessions.create": z.object({
@@ -67,6 +71,8 @@ const SCHEMAS: { [M in Method]: z.ZodType<Params<M>> } = {
   "sessions.changes": z.object({ sessionId: id }),
   "sessions.land": z.object({ sessionId: id, message: z.string().trim().min(1).max(20_000) }),
   "sessions.discard": z.object({ sessionId: id }),
+  "sessions.revert": z.object({ sessionId: id, turnId: id }),
+  "sessions.openIn": z.object({ sessionId: id, target: id }),
 } as { [M in Method]: z.ZodType<Params<M>> };
 
 /** An error the interface can show as is. */
@@ -92,6 +98,8 @@ export interface DaemonOptions {
   /** Where the database lives, such as ~/Library/Application Support/Harness. */
   readonly dataDir: string;
   readonly providers: ReadonlyArray<AgentProvider>;
+  /** How long overlap checks wait for edits to settle. */
+  readonly overlapDebounceMs?: number;
 }
 
 /**
@@ -106,12 +114,22 @@ export class DaemonService {
   #agents: AgentView[] = [];
   #agentsLoading: Promise<AgentView[]> | undefined;
   #git: AppState["git"] | undefined;
+  #openTargets: ReturnType<typeof findOpenTargets> | undefined;
+  /** Shells opened in each session's worktree, closed when the session ends. */
+  readonly #shells = new Map<string, Set<string>>();
+  readonly #overlaps: OverlapTracker;
 
   private constructor(
     private readonly options: DaemonOptions,
     store: Store,
   ) {
     this.#store = store;
+    this.#overlaps = new OverlapTracker({
+      onChange: (ids) => {
+        for (const sessionId of ids) if (this.#store.session(sessionId)) this.#publish(sessionId);
+      },
+      ...(options.overlapDebounceMs === undefined ? {} : { debounceMs: options.overlapDebounceMs }),
+    });
     this.#manager = new SessionManager({ store, providers: options.providers, worktreeRoot: join(options.dataDir, "worktrees") });
     this.#manager.subscribe(({ sessionId, event }) => this.#onAgentEvent(sessionId, event));
     this.#terminals.subscribe((event) =>
@@ -127,6 +145,7 @@ export class DaemonService {
     await mkdir(options.dataDir, { recursive: true });
     const service = new DaemonService(options, new Store(join(options.dataDir, "state.db")));
     void service.#refreshAgents();
+    void service.#refreshAllDiffs();
     return service;
   }
 
@@ -176,6 +195,8 @@ export class DaemonService {
       case "terminal.close":
         this.#terminals.close((params as Params<"terminal.close">).id);
         return null;
+      case "terminal.open":
+        return this.#openShell(params as Params<"terminal.open">);
       case "projects.add": {
         const project = await this.#manager.addProject((params as Params<"projects.add">).path).catch((error: Error) => {
           throw new UserError(error.message);
@@ -231,6 +252,18 @@ export class DaemonService {
         return this.#land(params as Params<"sessions.land">);
       case "sessions.discard":
         return this.#discard((params as Params<"sessions.discard">).sessionId);
+      case "sessions.revert":
+        return this.#revert(params as Params<"sessions.revert">);
+      case "sessions.openIn": {
+        const p = params as Params<"sessions.openIn">;
+        const row = this.#open(p.sessionId);
+        const target = (await (this.#openTargets ??= findOpenTargets())).find((candidate) => candidate.id === p.target);
+        if (!target) throw new UserError("That app isn't installed.");
+        await openIn(target, row.cwd).catch((error: Error) => {
+          throw new UserError(error.message);
+        });
+        return null;
+      }
     }
   }
 
@@ -248,6 +281,7 @@ export class DaemonService {
       agents: this.#agents.length > 0 ? this.#agents : await this.#refreshAgents(),
       projects: this.#projects(),
       sessions: this.#store.sessions().map((row) => this.#sessionView(row)),
+      openTargets: (await (this.#openTargets ??= findOpenTargets())).map(({ id, label }) => ({ id, label })),
     };
   }
 
@@ -287,6 +321,7 @@ export class DaemonService {
       outcome: row.outcome,
       lastFailure: last?.status === "failed" ? last.failure : null,
       turnStartedAt: last?.status === "running" ? last.startedAt : null,
+      ...(row.outcome ? { overlaps: [], baseConflicts: [] } : this.#overlaps.state(row.id)),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -310,6 +345,8 @@ export class DaemonService {
         endedAt: turn.endedAt,
         failure: turn.failure,
         usage: turn.usage,
+        reverted: turn.reverted,
+        revertible: Boolean(row.worktreePath && !row.outcome && turn.checkpoint && !turn.reverted),
       })),
       items: this.#store.items(sessionId),
       requests: this.#store.requests(sessionId),
@@ -422,17 +459,35 @@ export class DaemonService {
     const row = this.#session(sessionId);
     if (row.outcome) return { files: [], patch: "", unavailable: row.outcome === "merged" ? "landed" : "discarded" };
     if (!row.worktreePath || !row.baseCommit) return { files: [], patch: "", unavailable: "no-worktree" };
-    const changes = await changesSince({ worktree: row.worktreePath, baseCommit: row.baseCommit });
-    const patch =
-      changes.patch.length > MAX_PATCH_BYTES ? `${changes.patch.slice(0, MAX_PATCH_BYTES)}\n… diff truncated …\n` : changes.patch;
-    return { files: changes.files, patch };
+    const tree = await snapshotTree(row.worktreePath);
+    const base = await diffBase({ worktree: row.worktreePath, baseCommit: row.baseCommit, baseBranch: row.baseBranch });
+    const [files, full] = await Promise.all([changedFiles(row.worktreePath, base, tree), diffPatch(row.worktreePath, base, tree)]);
+    const patch = full.length > MAX_PATCH_BYTES ? `${full.slice(0, MAX_PATCH_BYTES)}\n… diff truncated …\n` : full;
+    return { files, patch };
   }
 
   async #refreshDiff(sessionId: string): Promise<void> {
     const row = this.#store.session(sessionId);
     if (!row?.worktreePath || !row.baseCommit || row.outcome) return;
+    const project = this.#store.project(row.projectId);
     try {
-      const { files } = await changesSince({ worktree: row.worktreePath, baseCommit: row.baseCommit });
+      const tree = await snapshotTree(row.worktreePath);
+      const base = await diffBase({ worktree: row.worktreePath, baseCommit: row.baseCommit, baseBranch: row.baseBranch });
+      const files = await changedFiles(row.worktreePath, base, tree);
+      if (project) {
+        this.#overlaps.update(
+          {
+            id: row.id,
+            projectId: row.projectId,
+            repo: project.path,
+            worktree: row.worktreePath,
+            baseCommit: row.baseCommit,
+            baseBranch: row.baseBranch,
+          },
+          tree,
+          files.map((file) => file.path),
+        );
+      }
       this.#store.updateSession(sessionId, {
         diff: {
           files: files.length,
@@ -460,9 +515,13 @@ export class DaemonService {
       if (error instanceof LandError) throw new UserError(error.message, error.reason);
       throw error;
     }
+    this.#closeShells(row.id);
     await removeWorktree({ repo: project.path, worktree: { path: row.worktreePath, branch: row.branch } });
     await deleteRefs(project.path, `refs/harness/checkpoints/${row.id}/`).catch(() => undefined);
     this.#store.updateSession(row.id, { outcome: "merged", landedCommit: commit, status: "stopped" });
+    this.#overlaps.remove(row.id);
+    // The base branch moved: the other sessions may now conflict with it.
+    this.#overlaps.schedule(row.projectId);
     return this.#publish(row.id);
   }
 
@@ -470,12 +529,56 @@ export class DaemonService {
     const row = this.#open(sessionId);
     const project = this.#store.project(row.projectId);
     await this.#manager.stop(row.id);
+    this.#closeShells(row.id);
     if (project && row.worktreePath && row.branch) {
       await removeWorktree({ repo: project.path, worktree: { path: row.worktreePath, branch: row.branch } });
       await deleteRefs(project.path, `refs/harness/checkpoints/${row.id}/`).catch(() => undefined);
     }
     this.#store.updateSession(row.id, { outcome: "discarded", status: "stopped" });
+    this.#overlaps.remove(row.id);
     return this.#publish(row.id);
+  }
+
+  async #revert(params: Params<"sessions.revert">): Promise<SessionView> {
+    this.#open(params.sessionId);
+    if (this.#sessionView(this.#session(params.sessionId)).status === "working") throw new UserError("Stop the agent before reverting.");
+    await this.#manager.revert(params.sessionId, params.turnId).catch((error: Error) => {
+      throw new UserError(error.message);
+    });
+    await this.#refreshDiff(params.sessionId);
+    return this.#publish(params.sessionId);
+  }
+
+  /** Measures every open session's changes, as on startup, so overlaps are known before any turn. */
+  async #refreshAllDiffs(): Promise<void> {
+    for (const row of this.#store.sessions()) {
+      if (!row.outcome && row.worktreePath) await this.#refreshDiff(row.id);
+    }
+  }
+
+  async #openShell(params: Params<"terminal.open">): Promise<{ terminalId: string }> {
+    const row = this.#open(params.sessionId);
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !entry[0].startsWith("ELECTRON_")),
+    );
+    env.PATH = await loginShellPath();
+    const shell = process.env.SHELL || "/bin/zsh";
+    const terminalId = await this.#terminals.open({ file: shell, args: ["-l"], env, cwd: row.cwd }, { cols: params.cols, rows: params.rows });
+    let shells = this.#shells.get(row.id);
+    if (!shells) this.#shells.set(row.id, (shells = new Set()));
+    shells.add(terminalId);
+    const off = this.#terminals.subscribe((event) => {
+      if (event.type === "exit" && event.id === terminalId) {
+        off();
+        this.#shells.get(row.id)?.delete(terminalId);
+      }
+    });
+    return { terminalId };
+  }
+
+  #closeShells(sessionId: string): void {
+    for (const terminalId of this.#shells.get(sessionId) ?? []) this.#terminals.close(terminalId);
+    this.#shells.delete(sessionId);
   }
 
   // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import { daemon } from "../lib/daemon.ts";
 import { togglePanel, useStore, type Transcript } from "../lib/store.ts";
 import { discardSession, landSession } from "./actions.ts";
 import { parseDiff, type DiffFile } from "./diff.ts";
+import { OverlapNotice } from "./Overlaps.tsx";
 import { Button, cx, Dialog, DiffCount, IconButton } from "./ui.tsx";
 
 export function ContextPanel({
@@ -184,6 +185,8 @@ function Changes({ session, prompt }: { readonly session: SessionView; readonly 
           Land on {session.baseBranch ?? "base"}
         </Button>
       </div>
+
+      <OverlapNotice session={session} />
 
       {changes.files.length > 0 && (
         <div className="max-h-[30%] shrink-0 overflow-y-auto border-b border-line py-1">

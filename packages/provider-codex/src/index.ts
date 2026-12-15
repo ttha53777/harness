@@ -28,7 +28,14 @@ export interface CodexProviderConfig {
   readonly env?: Readonly<Record<string, string>>;
 }
 
-const KNOWN_LOCATIONS = [".local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", ".npm-global/bin/codex"];
+const KNOWN_LOCATIONS = [
+  ".local/bin/codex",
+  "/opt/homebrew/bin/codex",
+  "/usr/local/bin/codex",
+  ".npm-global/bin/codex",
+  // The ChatGPT desktop app ships the Codex CLI; use it when no other install is on PATH.
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+];
 
 export class CodexProvider implements AgentProvider {
   readonly id = "codex";

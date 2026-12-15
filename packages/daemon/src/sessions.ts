@@ -11,7 +11,7 @@ import type {
   TurnEndStatus,
 } from "@harness/protocol";
 
-import { createCheckpoint, createWorktree, removeWorktree, repositoryRoot, runSetup, slugify } from "./git.ts";
+import { createCheckpoint, createWorktree, removeWorktree, repositoryRoot, restoreCheckpoint, runSetup, slugify } from "./git.ts";
 import type { ProjectRow, SessionRow, Store } from "./store.ts";
 
 export interface SessionEvent {
@@ -135,8 +135,34 @@ export class SessionManager {
       });
       this.#checkpoints.set(turnId, checkpoint);
     }
-    await live.agent.startTurn({ turnId, text });
+    const note = this.#session(sessionId).pendingNote;
+    await live.agent.startTurn({ turnId, text, ...(note ? { note } : {}) });
+    if (note) this.store.updateSession(sessionId, { pendingNote: null });
     return turnId;
+  }
+
+  /**
+   * Puts the worktree's files back to how they were before a turn, from the
+   * checkpoint taken then. That turn and later ones are marked reverted, and
+   * the agent is told with the next message, since it still remembers them.
+   */
+  async revert(sessionId: string, turnId: string): Promise<void> {
+    const row = this.#session(sessionId);
+    if (!row.worktreePath) throw new Error("This session works in your checkout directly, so it has no checkpoints.");
+    const turn = this.store.turns(sessionId).find((candidate) => candidate.id === turnId);
+    if (!turn) throw new Error("That turn no longer exists.");
+    if (turn.reverted) throw new Error("Those changes were already reverted.");
+    if (!turn.checkpoint) throw new Error("There's no checkpoint from before that message.");
+    await restoreCheckpoint({ worktree: row.worktreePath, commit: turn.checkpoint });
+    this.store.markReverted(sessionId, turn.ordinal);
+    const prompt = this.store.items(sessionId, turnId).find((item) => item.kind === "user-message");
+    const quoted = prompt?.kind === "user-message" ? prompt.text.trim().split("\n")[0]!.slice(0, 120) : "";
+    this.store.updateSession(sessionId, {
+      pendingNote:
+        `The user reverted every file in your working directory to how it was before their message` +
+        `${quoted ? ` "${quoted}"` : ""}. The changes made from that message on are gone, though the conversation ` +
+        `about them still happened. Look at the files again before relying on anything you changed since.`,
+    });
   }
 
   waitForTurn(turnId: string): Promise<TurnResult> {

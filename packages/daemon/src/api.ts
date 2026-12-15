@@ -34,6 +34,21 @@ export interface ProjectView {
   readonly path: string;
 }
 
+/** Another open session in the same repository that changed some of the same files. */
+export interface OverlapView {
+  readonly sessionId: string;
+  /** Files both sessions changed. */
+  readonly files: string[];
+  /** Files where landing both would conflict: empty when they merge cleanly, null until checked. */
+  readonly conflicts: string[] | null;
+}
+
+/** Somewhere Harness can open a session's folder. */
+export interface OpenTarget {
+  readonly id: string;
+  readonly label: string;
+}
+
 export interface SessionView {
   readonly id: string;
   readonly projectId: string;
@@ -51,6 +66,9 @@ export interface SessionView {
   readonly lastFailure: Failure | null;
   /** When the running turn started, for the working timer. */
   readonly turnStartedAt: number | null;
+  readonly overlaps: OverlapView[];
+  /** The base branch moved on since the session started and now conflicts in these files. */
+  readonly baseConflicts: string[];
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -63,6 +81,10 @@ export interface TurnView {
   readonly endedAt: number | null;
   readonly failure: Failure | null;
   readonly usage: Usage | null;
+  /** The user reverted the files to before this turn or an earlier one. */
+  readonly reverted: boolean;
+  /** Whether the files can be put back to how they were before this turn. */
+  readonly revertible: boolean;
 }
 
 export interface SessionDetail {
@@ -92,6 +114,8 @@ export interface AppState {
   readonly agents: AgentView[];
   readonly projects: ProjectView[];
   readonly sessions: SessionView[];
+  /** Apps on this Mac that can open a session's folder. */
+  readonly openTargets: OpenTarget[];
 }
 
 export type LoginStart =
@@ -107,6 +131,8 @@ export interface Api {
   "terminal.write": { params: { id: string; data: string }; result: null };
   "terminal.resize": { params: { id: string; cols: number; rows: number }; result: null };
   "terminal.close": { params: { id: string }; result: null };
+  /** A shell in the session's worktree. */
+  "terminal.open": { params: { sessionId: string; cols: number; rows: number }; result: { terminalId: string } };
   "projects.add": { params: { path: string }; result: ProjectView };
   "projects.remove": { params: { projectId: string }; result: null };
   "sessions.create": {
@@ -123,6 +149,9 @@ export interface Api {
   "sessions.changes": { params: { sessionId: string }; result: ChangesView };
   "sessions.land": { params: { sessionId: string; message: string }; result: SessionView };
   "sessions.discard": { params: { sessionId: string }; result: SessionView };
+  /** Puts the files back to how they were before a turn. */
+  "sessions.revert": { params: { sessionId: string; turnId: string }; result: SessionView };
+  "sessions.openIn": { params: { sessionId: string; target: string }; result: null };
 }
 
 export type Method = keyof Api;

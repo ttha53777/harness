@@ -15,6 +15,8 @@ import {
   type UtilityProcess,
 } from "electron";
 
+import { Attention } from "./attention.ts";
+
 app.setName("Harness");
 // A data folder given in the environment holds the whole profile, so test runs
 // stay apart from real use. Development builds keep their own profile too.
@@ -30,6 +32,7 @@ const RENDERER_FILE = join(import.meta.dirname, "../renderer/index.html");
 // every window reconnects; agents it was running are resumed on their next turn.
 
 let daemon: UtilityProcess | undefined;
+const attention = new Attention({ show: showSession });
 let restarts = 0;
 let quitting = false;
 
@@ -52,6 +55,7 @@ function startDaemon(): UtilityProcess {
     }, delay);
   });
   child.once("spawn", () => setTimeout(() => (restarts = 0), 10_000));
+  attention.connect(child);
   return child;
 }
 
@@ -99,6 +103,23 @@ function createWindow(): BrowserWindow {
   if (DEV_URL) void window.loadURL(DEV_URL);
   else void window.loadFile(RENDERER_FILE);
   return window;
+}
+
+/** Brings Harness forward on a session, opening a window if none is open. */
+function showSession(sessionId: string): void {
+  let window = BrowserWindow.getAllWindows()[0];
+  const send = (target: BrowserWindow) => target.webContents.send("app:select-session", sessionId);
+  if (!window) {
+    window = createWindow();
+    const created = window;
+    window.webContents.once("did-finish-load", () => send(created));
+  } else {
+    send(window);
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  app.focus({ steal: true });
 }
 
 function buildMenu(): void {
