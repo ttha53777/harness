@@ -68,6 +68,10 @@ interface State {
   readonly comments: Record<string, ReviewComment[]>;
   /** Whether each session's terminal panel is showing. */
   readonly terminalOpen: Record<string, boolean>;
+  /** The repository new sessions start in unless another is picked. */
+  readonly lastProject: string | null;
+  /** Repositories folded away in the sidebar. */
+  readonly collapsed: string[];
 }
 
 const saved = <T,>(key: string, fallback: T): T => {
@@ -102,6 +106,8 @@ export const useStore = create<State>(() => ({
   openTargets: [],
   comments: saved<Record<string, ReviewComment[]>>("comments", {}),
   terminalOpen: {},
+  lastProject: saved<string | null>("lastProject", null),
+  collapsed: saved<string[]>("collapsed", []),
 }));
 
 /** Streamed text per item, kept apart so a delta re-renders only the item it belongs to. */
@@ -133,7 +139,29 @@ export async function attempt<T>(promise: Promise<T>): Promise<T | undefined> {
 export function select(selection: Selection): void {
   set({ selection });
   persist("selection", selection);
-  if (selection?.kind === "session") void loadTranscript(selection.id);
+  if (selection?.kind === "session") {
+    void loadTranscript(selection.id);
+    const projectId = get().sessions[selection.id]?.projectId;
+    if (projectId) {
+      rememberProject(projectId);
+      // A session picked from elsewhere (⌘K, a notification) shows in the sidebar.
+      setCollapsed(projectId, false);
+    }
+  }
+}
+
+export function rememberProject(projectId: string): void {
+  if (get().lastProject === projectId) return;
+  set({ lastProject: projectId });
+  persist("lastProject", projectId);
+}
+
+export function setCollapsed(projectId: string, collapsed: boolean): void {
+  const current = get().collapsed;
+  if (current.includes(projectId) === collapsed) return;
+  const next = collapsed ? [...current, projectId] : current.filter((id) => id !== projectId);
+  set({ collapsed: next });
+  persist("collapsed", next);
 }
 
 export function setTheme(theme: Theme): void {

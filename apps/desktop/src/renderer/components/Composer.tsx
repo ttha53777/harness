@@ -4,8 +4,9 @@ import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { daemon } from "../lib/daemon.ts";
-import { agentReady, attempt, useStore } from "../lib/store.ts";
+import { agentReady, attempt, rememberProject, useStore } from "../lib/store.ts";
 import { sendMessage, startSession, stopSession } from "./actions.ts";
+import { MentionMenu, RepoChip, useRepoMention } from "./RepoPicker.tsx";
 import { cx, Hint, Picker, type MenuOption } from "./ui.tsx";
 
 export const MODE_OPTIONS: ReadonlyArray<MenuOption<RuntimeMode>> = [
@@ -38,7 +39,7 @@ function Shell({ children, focused }: { readonly children: React.ReactNode; read
   return (
     <div
       className={cx(
-        "rounded-pop border bg-raised transition-[border-color,box-shadow] duration-[120ms]",
+        "relative rounded-pop border bg-raised transition-[border-color,box-shadow] duration-[120ms]",
         focused ? "border-ink3/60 shadow-[0_0_0_3px_color-mix(in_srgb,var(--ink)_6%,transparent)]" : "border-line-strong",
       )}
     >
@@ -154,7 +155,10 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
   const agents = useStore((s) => s.agents);
   const defaultAgent = useStore((s) => s.defaultAgent);
   const defaultMode = useStore((s) => s.defaultMode);
-  const [projectId, setProjectId] = useState(initialProject ?? projects[0]?.id ?? "");
+  const lastProject = useStore((s) => s.lastProject);
+  const [projectId, setProjectId] = useState(
+    initialProject ?? (lastProject && projects.some((project) => project.id === lastProject) ? lastProject : projects[0]?.id) ?? "",
+  );
   const [agentId, setAgentId] = useState(
     defaultAgent && agents.some((agent) => agent.id === defaultAgent) ? defaultAgent : (agents.find(agentReady)?.id ?? agents[0]?.id ?? ""),
   );
@@ -164,14 +168,32 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
   const [text, setText] = useState(drafts.get(`new:${initialProject ?? ""}`) ?? "");
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [caret, setCaret] = useState(0);
+  const mention = useRepoMention({ text, caret, projects });
   useAutosize(ref, text, 420);
+
+  const pickRepo = (id: string) => {
+    setProjectId(id);
+    rememberProject(id);
+  };
+  const pickMention = (id: string) => {
+    pickRepo(id);
+    const next = mention.remove();
+    setText(next.text);
+    drafts.set(`new:${initialProject ?? ""}`, next.text);
+    setCaret(next.caret);
+    requestAnimationFrame(() => {
+      ref.current?.focus();
+      ref.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
 
   useEffect(() => {
     if (initialProject) setProjectId(initialProject);
     ref.current?.focus();
   }, [initialProject]);
   useEffect(() => {
-    if (!projectId && projects[0]) setProjectId(projects[0].id);
+    if (!projects.some((project) => project.id === projectId) && projects[0]) setProjectId(projects[0].id);
   }, [projectId, projects]);
   useEffect(() => setModel(undefined), [agentId]);
 
@@ -192,6 +214,9 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
 
   return (
     <Shell focused={focused}>
+      <div className="flex items-center gap-2 px-3 pt-3">
+        <RepoChip projectId={projectId} onChange={pickRepo} />
+      </div>
       <textarea
         ref={ref}
         value={text}
@@ -200,20 +225,27 @@ export function NewSessionComposer({ projectId: initialProject }: { readonly pro
         onBlur={() => setFocused(false)}
         onChange={(event) => {
           setText(event.target.value);
+          setCaret(event.target.selectionStart);
           drafts.set(`new:${initialProject ?? ""}`, event.target.value);
         }}
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
         onKeyDown={(event) => {
+          const picked = mention.onKeyDown(event);
+          if (picked === "handled") return;
+          if (picked) {
+            pickMention(picked.id);
+            return;
+          }
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             void start();
           }
         }}
-        placeholder="Describe the task. The agent works on its own branch, so your checkout stays as it is."
-        className="selectable block min-h-[112px] w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[14px] leading-[1.6] outline-none placeholder:text-ink3"
+        placeholder="Describe the task. Type @ to pick another repository."
+        className="selectable block min-h-[96px] w-full resize-none bg-transparent px-4 pb-2 pt-2.5 text-[14px] leading-[1.6] outline-none placeholder:text-ink3"
       />
+      <MentionMenu matches={mention.matches} active={mention.active} onHover={mention.setIndex} onPick={(project) => pickMention(project.id)} />
       <div className="flex items-center gap-0.5 px-2.5 pb-2.5">
-        <Picker label="Repository" value={projectId} options={projects.map((project) => ({ value: project.id, label: project.name, detail: project.path }))} onChange={setProjectId} />
-        <span className="text-ink3">·</span>
         <Picker
           label="Agent"
           value={agentId}

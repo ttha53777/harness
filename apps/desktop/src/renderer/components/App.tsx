@@ -1,5 +1,5 @@
 import type { AgentView, SessionView } from "@harness/daemon";
-import { Copy, FolderOpen, PanelRight, SquareTerminal } from "lucide-react";
+import { Copy, Folder, FolderOpen, PanelRight, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { attempt, loadTranscript, projectSessions, select, toast, toggleTerminal, togglePanel, useStore } from "../lib/store.ts";
@@ -115,8 +115,7 @@ function Welcome() {
 }
 
 function NewSessionScreen({ projectId }: { readonly projectId?: string }) {
-  const projects = useStore((s) => s.projects);
-  const project = projects.find((candidate) => candidate.id === projectId) ?? projects[0];
+  const hasProjects = useStore((s) => s.projects.length > 0);
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="drag h-[52px] shrink-0" />
@@ -124,13 +123,9 @@ function NewSessionScreen({ projectId }: { readonly projectId?: string }) {
         <div className="rise w-[680px] max-w-[calc(100%-64px)]">
           <h1 className="mb-1 text-[20px] font-semibold tracking-[-0.01em]">New session</h1>
           <p className="mb-5 text-[13.5px] text-ink2">
-            {project ? (
-              <>
-                Starts a branch off <span className="font-medium text-ink">{project.name}</span>'s current branch, in its own worktree.
-              </>
-            ) : (
-              "Open a repository to start."
-            )}
+            {hasProjects
+              ? "Each session works in one repository, on a branch of its own, so your checkout stays as it is."
+              : "Open a repository to start."}
           </p>
           <NewSessionComposer {...(projectId ? { projectId } : {})} />
           <p className="mt-3 text-[12px] text-ink3">
@@ -205,6 +200,7 @@ function SessionScreen({ sessionId }: { readonly sessionId: string }) {
 function SessionHeader({ session }: { readonly session: SessionView }) {
   const panelOpen = useStore((s) => s.panelOpen);
   const agent = useStore((s) => s.agents.find((candidate) => candidate.id === session.provider));
+  const project = useStore((s) => s.projects.find((candidate) => candidate.id === session.projectId));
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(session.title);
   useEffect(() => setTitle(session.title), [session.title]);
@@ -240,10 +236,14 @@ function SessionHeader({ session }: { readonly session: SessionView }) {
             {session.title}
           </h1>
         )}
-        {session.branch && (
-          <span className="hidden min-w-0 shrink-[3] truncate font-mono text-[11.5px] text-ink3 @3xl:inline" title={session.branch}>
-            {session.branch}
-            {session.baseBranch && ` ← ${session.baseBranch}`}
+        {project && (
+          <span
+            className="hidden max-w-[45%] shrink-0 items-center gap-1.5 self-center rounded-ctl border border-line bg-sunk px-1.5 py-0.5 text-[12px] font-medium @xl:inline-flex"
+            title={session.branch ? `${session.branch}${session.baseBranch ? ` ← ${session.baseBranch}` : ""}` : project.path}
+          >
+            <Folder size={12} strokeWidth={2} className="shrink-0 text-ink3" />
+            <span className="min-w-0 shrink truncate">{project.name}</span>
+            {session.branch && <span className="hidden min-w-0 truncate font-mono text-[11px] font-normal text-ink3 @3xl:inline">{session.branch}</span>}
           </span>
         )}
       </div>

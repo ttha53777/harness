@@ -31,6 +31,12 @@ export function CommandBar({ onAgents }: { readonly onAgents: () => void }) {
     const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? "";
     return [
       { id: "new", label: "New session", hint: "⌘N", group: "Actions", run: () => select({ kind: "new" }) },
+      ...projects.map((project) => ({
+        id: `new:${project.id}`,
+        label: `New session in ${project.name}`,
+        group: "Actions" as const,
+        run: () => select({ kind: "new", projectId: project.id }),
+      })),
       { id: "open", label: "Open a repository", hint: "⌘O", group: "Actions", run: () => void openRepository() },
       { id: "panel", label: "Toggle the changes panel", hint: "⌘\\", group: "Actions", run: () => togglePanel() },
       { id: "agents", label: "Agents and sign-in", group: "Actions", run: onAgents },
